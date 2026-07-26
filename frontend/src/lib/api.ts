@@ -38,3 +38,70 @@ export async function testAssistant(message: string): Promise<AssistantDecision>
   }
   return res.json();
 }
+
+// ---- Knowledge management ----
+
+export interface KnowledgeDocument {
+  id: string;
+  category: string;
+  title: string;
+  content: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeInput {
+  category: string;
+  title: string;
+  content: string;
+  is_active?: boolean;
+}
+
+export async function listKnowledge(): Promise<KnowledgeDocument[]> {
+  const res = await fetch(`${API_BASE_URL}/api/knowledge`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function createKnowledge(input: KnowledgeInput): Promise<KnowledgeDocument> {
+  const res = await fetch(`${API_BASE_URL}/api/knowledge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function updateKnowledge(
+  id: string,
+  input: KnowledgeInput
+): Promise<KnowledgeDocument> {
+  const res = await fetch(`${API_BASE_URL}/api/knowledge/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function deleteKnowledge(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/knowledge/${id}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
+
+export const KNOWLEDGE_CATEGORIES = [
+  "personal_public",
+  "education_experience",
+  "a_and_tee_explore",
+  "eduher_africa",
+  "software_projects",
+  "volunteer",
+  "faq",
+  "communication_style",
+  "restricted_confidential",
+] as const;

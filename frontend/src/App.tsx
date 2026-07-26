@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getHealth } from "./lib/api";
 import AssistantTester from "./AssistantTester";
+import KnowledgeManager from "./KnowledgeManager";
 
 type Status = "checking" | "online" | "offline";
 
@@ -33,7 +34,7 @@ function App() {
     <div className="min-h-screen bg-slate-900 text-slate-100">
       <header className="border-b border-slate-800 px-6 py-4">
         <h1 className="text-xl font-bold">Enock WhatsApp AI Assistant</h1>
-        <p className="text-sm text-slate-400">Admin Dashboard — Phase 1</p>
+        <p className="text-sm text-slate-400">Admin Dashboard</p>
       </header>
 
       <main className="p-6">
@@ -61,6 +62,9 @@ function App() {
         </div>
         <div className="mt-6">
           <AssistantTester />
+        </div>
+        <div className="mt-6">
+          <KnowledgeManager />
         </div>
       </main>
     </div>
