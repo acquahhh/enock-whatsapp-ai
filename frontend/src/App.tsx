@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getHealth } from "./lib/api";
 import AssistantTester from "./AssistantTester";
 import KnowledgeManager from "./KnowledgeManager";
+import ControlsPanel from "./ControlsPanel";
 
 type Status = "checking" | "online" | "offline";
 
@@ -59,6 +60,9 @@ function App() {
               Could not reach the backend. Is uvicorn running on port 8000?
             </p>
           )}
+        </div>
+        <div className="mt-6">
+          <ControlsPanel />
         </div>
         <div className="mt-6">
           <AssistantTester />

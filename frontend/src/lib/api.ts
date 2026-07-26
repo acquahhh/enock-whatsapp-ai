@@ -105,3 +105,35 @@ export const KNOWLEDGE_CATEGORIES = [
   "communication_style",
   "restricted_confidential",
 ] as const;
+
+// ---- Agent settings ----
+
+export interface AgentSettings {
+  id: string;
+  reply_mode: "automatic" | "draft" | "disabled";
+  is_paused: boolean;
+  disclosure_message: string;
+  updated_at: string;
+}
+
+export interface AgentSettingsInput {
+  reply_mode: string;
+  is_paused: boolean;
+  disclosure_message: string;
+}
+
+export async function getSettings(): Promise<AgentSettings> {
+  const res = await fetch(`${API_BASE_URL}/api/settings`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function updateSettings(input: AgentSettingsInput): Promise<AgentSettings> {
+  const res = await fetch(`${API_BASE_URL}/api/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
