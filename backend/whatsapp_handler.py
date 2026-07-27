@@ -162,6 +162,7 @@ def handle_incoming(payload: dict) -> dict:
             direction="outbound",
             sender="ai",
             body=reply_text,
+            status="draft",
         )
         write_audit_log(
             action="drafted",

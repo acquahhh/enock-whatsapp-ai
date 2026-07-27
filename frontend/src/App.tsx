@@ -4,6 +4,7 @@ import AssistantTester from "./AssistantTester";
 import KnowledgeManager from "./KnowledgeManager";
 import ControlsPanel from "./ControlsPanel";
 import ContactsPanel from "./ContactsPanel";
+import DraftsPanel from "./DraftsPanel";
 
 type Status = "checking" | "online" | "offline";
 
@@ -67,6 +68,9 @@ function App() {
         </div>
         <div className="mt-6">
           <ContactsPanel />
+        </div>
+        <div className="mt-6">
+          <DraftsPanel />
         </div>
         <div className="mt-6">
           <AssistantTester />

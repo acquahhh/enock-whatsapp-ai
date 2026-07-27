@@ -171,3 +171,45 @@ export async function updateContactSettings(
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
 }
+
+// ---- Drafts ----
+
+export interface Draft {
+  id: string;
+  body: string;
+  created_at: string;
+  contact_id: string;
+  conversation_id: string;
+  contact_name: string | null;
+  contact_wa_id: string | null;
+  question: string | null;
+}
+
+export async function listDrafts(): Promise<Draft[]> {
+  const res = await fetch(`${API_BASE_URL}/api/drafts`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function editDraft(id: string, body: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ body }),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
+
+export async function approveDraft(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}/approve`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
+
+export async function discardDraft(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}

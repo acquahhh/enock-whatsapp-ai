@@ -61,6 +61,7 @@ def save_message(
     sender: str,          # 'contact' | 'ai' | 'human'
     body: str,
     wa_message_id: str | None = None,
+    status: str = "sent",  # 'sent' | 'draft' | 'discarded'
 ) -> dict:
     """Save a single message row. Returns the saved message."""
     saved = (
@@ -72,6 +73,7 @@ def save_message(
             "sender": sender,
             "body": body,
             "wa_message_id": wa_message_id,
+            "status": status,
         })
         .execute()
     )
