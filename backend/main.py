@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from knowledge_routes import router as knowledge_router
+from contacts_routes import router as contacts_router
 
 from whatsapp_config import WHATSAPP_VERIFY_TOKEN
 
@@ -22,6 +23,7 @@ from assistant import process_message
 app = FastAPI(title="Enock WhatsApp AI Assistant API")
 app.include_router(knowledge_router)
 app.include_router(settings_router)
+app.include_router(contacts_router)
 
 app.add_middleware(
     CORSMiddleware,

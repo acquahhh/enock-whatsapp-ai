@@ -3,6 +3,7 @@ import { getHealth } from "./lib/api";
 import AssistantTester from "./AssistantTester";
 import KnowledgeManager from "./KnowledgeManager";
 import ControlsPanel from "./ControlsPanel";
+import ContactsPanel from "./ContactsPanel";
 
 type Status = "checking" | "online" | "offline";
 
@@ -63,6 +64,9 @@ function App() {
         </div>
         <div className="mt-6">
           <ControlsPanel />
+        </div>
+        <div className="mt-6">
+          <ContactsPanel />
         </div>
         <div className="mt-6">
           <AssistantTester />

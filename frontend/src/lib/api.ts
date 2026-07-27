@@ -137,3 +137,37 @@ export async function updateSettings(input: AgentSettingsInput): Promise<AgentSe
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
+
+// ---- Contacts ----
+
+export interface Contact {
+  id: string;
+  wa_id: string;
+  display_name: string | null;
+  created_at: string;
+  human_takeover: boolean;
+  excluded_from_auto: boolean;
+}
+
+export interface ContactSettingsInput {
+  human_takeover: boolean;
+  excluded_from_auto: boolean;
+}
+
+export async function listContacts(): Promise<Contact[]> {
+  const res = await fetch(`${API_BASE_URL}/api/contacts`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function updateContactSettings(
+  contactId: string,
+  input: ContactSettingsInput
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/contacts/${contactId}/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
