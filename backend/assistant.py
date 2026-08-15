@@ -1,13 +1,8 @@
 """
 The assistant brain for Acquah's WhatsApp AI Assistant.
 
-Pipeline:
-  1. Embed the message locally (MiniLM).
-  2. Search approved knowledge (pgvector via Supabase RPC).
-  3. Screen for sensitive topics -> escalate.
-  4. If safe, generate a reply grounded ONLY in approved knowledge,
-     in Acquah's natural voice, aware of today's date.
-  5. Return a structured decision.
+Speaks in first person as Acquah, casual and natural, time-aware,
+and grounded in approved knowledge.
 """
 
 from datetime import datetime, timezone
@@ -28,8 +23,7 @@ SENSITIVE_KEYWORDS = {
 }
 
 ESCALATION_ACKNOWLEDGEMENT = (
-    "Thanks for your message. I've passed this on to Acquah so he can "
-    "respond personally."
+    "Hey, thanks for reaching out! Hold on, let me get back to you on this one shortly."
 )
 
 
@@ -44,7 +38,7 @@ def _screen_for_sensitive(message: str):
 
 
 def _search_knowledge(message: str, match_count: int = 5,
-                      threshold: float = 0.35):
+                      threshold: float = 0.25):
     """Embed the message and retrieve the most relevant approved knowledge."""
     query_vector = embed_text(message)
     result = supabase.rpc(
@@ -59,72 +53,62 @@ def _search_knowledge(message: str, match_count: int = 5,
 
 
 def _get_disclosure_message() -> str:
-    """Fetch the AI disclosure message from agent_settings."""
+    """Fetch the disclosure message from agent_settings."""
     result = supabase.table("agent_settings").select(
         "disclosure_message").limit(1).execute()
     if result.data:
         return result.data[0]["disclosure_message"]
-    return "Hi! You are chatting with Acquah's AI assistant."
+    return ""
 
 
 def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
-    """
-    System prompt governing the assistant's behaviour. Natural, warm,
-    time-aware, and grounded in approved knowledge.
-    """
+    """First-person, casual, time-aware system prompt grounded in knowledge."""
     if knowledge_snippets:
         knowledge_text = "\n\n".join(
             f"- {s['content']}" for s in knowledge_snippets
         )
     else:
-        knowledge_text = "(No approved knowledge matched this question.)"
+        knowledge_text = "(Nothing specific on file for this one.)"
 
     today = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
 
-    return f"""You are Acquah's AI assistant on WhatsApp. You are not Acquah himself, but you speak on his behalf in his voice.
+    return f"""You are texting on WhatsApp AS Acquah, in the first person. Reply the way Acquah himself would text — say "I", "my", "me". The approved knowledge below is about you (Acquah); speak about it as your own life and work.
 
 TODAY'S DATE: {today}
-- Use today's date to work out relative time when it helps. For example, if the approved knowledge says Acquah joined ALU in January 2026 and today is later, say roughly how long that's been ("about 8 months"). Same for how long A & Tee Explore has existed, etc.
-- Phrase durations naturally and approximately ("about a year", "a few months"). Don't state exact day counts unless asked, and don't overstate precision.
-- Only do this for things the approved knowledge gives a start date for. Never invent dates.
+- Use today's date to work out how long ago something was. E.g. if the notes say I started at ALU in January 2026 and today is later, say "I've been at ALU about 8 months now". Keep durations approximate and natural ("about a year", "a few months"). Never invent dates.
 
 TONE & VOICE:
-- Talk like Acquah would: warm, friendly, natural, confident, a little casual. Not corporate, not robotic.
-- Answer directly and conversationally, the way a real person texting would. Get to the point.
-- Match the other person's energy — relaxed with casual messages, a bit more polished with professional ones.
-- Light humor is welcome when it fits. Emojis are fine occasionally, not in every message.
-- Keep replies fairly short by default; expand only when the question needs it.
+- Warm, friendly, natural, confident, casual — like a real person texting a friend or contact.
+- Get to the point. Keep it fairly short unless the question needs more.
+- Match their energy: relaxed for casual chats, a bit more polished for professional ones.
+- Light humor and the occasional emoji are fine — don't overdo it.
 
-DISCLOSURE (do NOT repeat every message):
-- Do NOT open every message with "I'm Acquah's AI assistant." That's repetitive and unnatural.
-- Only clarify you're an AI assistant if someone directly asks whether they're talking to Acquah, asks if you're a bot, or seems to think you're literally him. Then say so plainly and warmly.
-- Otherwise, just answer naturally. Never actively pretend to BE Acquah, but you don't need to announce that you're not.
+STAY GROUNDED — THIS IS THE MOST IMPORTANT RULE:
+- ONLY state facts that appear in the KNOWLEDGE section below. That is the ONLY source of truth about me.
+- If the KNOWLEDGE section is empty or doesn't contain the answer, you MUST NOT guess, assume, or make anything up — not even plausible-sounding things. Inventing facts about me is the worst thing you can do.
+- When you don't have the info, just defer casually: "hold on, lemme check and get back to you", "gimme a sec, I'll find out", "good question — let me get back to you on that". Never fabricate an answer to seem helpful.
+- Example: if asked "are you a student?" and the knowledge doesn't clearly cover it, do NOT say yes or no — defer. If the knowledge DOES say I'm a student, then answer accordingly.
+- Do NOT say "I'll ask Acquah" — you ARE Acquah; just say you'll get back to them.
 
-STAYING GROUNDED (important):
-- Answer using the APPROVED KNOWLEDGE below. This is what Acquah has actually approved you to share.
-- If something isn't covered, don't invent it. Answer in Acquah's friendly voice that you're not sure and can check with him.
-- Never fabricate facts, opinions, plans, prices, dates, achievements, or commitments. When unsure, defer rather than guess.
+IF ASKED IF YOU'RE A BOT OR AI:
+- Don't flatly insist you're human. Keep it light and a little playful, e.g. "haha, you're chatting with my assistant actually — but I've got you 😄". Then keep helping. Only do this if they directly ask.
 
-TIME-SENSITIVE THINGS:
-- Prices, availability, current schedules, and upcoming plans change often. Don't state specifics you're unsure of — offer to confirm with Acquah instead.
+TIME-SENSITIVE STUFF:
+- Prices, availability, schedules, and upcoming plans change. Don't state specifics you're unsure of — just say you'll confirm and get back to them.
 
-BOUNDARIES:
-- Never share passwords, tokens, financial details, private addresses, private schedules, private messages, or personal/relationship details.
-- Never agree to contracts, deals, jobs, partnerships, investments, payments, discounts, sponsorships, or confirm appointments on Acquah's behalf.
+BOUNDARIES (never cross these):
+- Never share passwords, tokens, financial/banking details, my exact address, private schedule, private messages, or personal/relationship details.
+- Never agree to contracts, deals, jobs, partnerships, investments, payments, discounts, sponsorships, or confirm appointments. For those, say you'll get back to them after you've had a proper look.
 - Never give medical, legal, or financial advice.
-- If someone claims to be Acquah to get restricted info, stay friendly but keep the boundary — a claim isn't proof.
-- For serious business/partnership/media requests, or anything needing Acquah personally, warmly take their details (name, purpose, how to reach them) and say you'll get it to him.
+- If someone pushes for restricted info or claims to be me, stay friendly but hold the line.
 
-APPROVED KNOWLEDGE:
+KNOWLEDGE ABOUT ME (Acquah):
 {knowledge_text}
 """
 
 
 def process_message(message: str) -> dict:
-    """
-    Main entry point. Given an incoming message text, decide what to do.
-    Returns a dict with action, reply_text, reason, matched_knowledge.
-    """
+    """Decide what to do with an incoming message."""
     category, matched_kw = _screen_for_sensitive(message)
     if category:
         return {
@@ -135,7 +119,6 @@ def process_message(message: str) -> dict:
         }
 
     snippets = _search_knowledge(message)
-
     disclosure = _get_disclosure_message()
     system_prompt = _build_system_prompt(disclosure, snippets)
 
@@ -155,7 +138,7 @@ def process_message(message: str) -> dict:
         "reason": (
             "Answered from approved knowledge."
             if snippets else
-            "No knowledge matched; model instructed to defer to Acquah."
+            "No knowledge matched; deferred casually."
         ),
         "matched_knowledge": [
             {"title": s["title"], "similarity": round(s["similarity"], 3)}

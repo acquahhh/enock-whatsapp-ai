@@ -1,33 +1,25 @@
 """
-Enock WhatsApp AI Assistant — Backend (Phase 3)
-FastAPI app with health, DB health, and a local AI test endpoint.
-
-The /api/assistant/test endpoint runs the full assistant brain
-(embed -> search approved knowledge -> safety screen -> generate/escalate)
-WITHOUT any WhatsApp integration, so we can validate behaviour locally.
+Enock WhatsApp AI Assistant — Backend
+FastAPI app: health, DB health, assistant test, WhatsApp webhook,
+and routers for knowledge, settings, contacts, drafts, escalations.
 """
 
-from escalations_routes import router as escalations_router
-from drafts_routes import router as drafts_router
-from settings_routes import router as settings_router
-from fastapi import FastAPI, Request, Query, HTTPException
+from fastapi import FastAPI, Request, Query, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
-from knowledge_routes import router as knowledge_router
-from contacts_routes import router as contacts_router
-
-from whatsapp_config import WHATSAPP_VERIFY_TOKEN
 
 from supabase_client import supabase
 from assistant import process_message
+from whatsapp_config import WHATSAPP_VERIFY_TOKEN
+
+from knowledge_routes import router as knowledge_router
+from settings_routes import router as settings_router
+from contacts_routes import router as contacts_router
+from drafts_routes import router as drafts_router
+from escalations_routes import router as escalations_router
 
 app = FastAPI(title="Enock WhatsApp AI Assistant API")
-app.include_router(knowledge_router)
-app.include_router(settings_router)
-app.include_router(contacts_router)
-app.include_router(drafts_router)
-app.include_router(escalations_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -36,6 +28,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(knowledge_router)
+app.include_router(settings_router)
+app.include_router(contacts_router)
+app.include_router(drafts_router)
+app.include_router(escalations_router)
 
 
 @app.get("/api/health")
@@ -55,29 +53,20 @@ def db_health_check():
             "agent_settings_rows": len(result.data),
         }
     except Exception as exc:
-        return {
-            "status": "error",
-            "database": "unreachable",
-            "detail": str(exc),
-        }
+        return {"status": "error", "database": "unreachable", "detail": str(exc)}
 
 
 # ---- Local AI test endpoint (no WhatsApp) --------------------------
 
 class TestMessageRequest(BaseModel):
-    """Body for the assistant test endpoint."""
     message: str
 
 
 @app.post("/api/assistant/test")
 def assistant_test(payload: TestMessageRequest):
-    """
-    Run a single message through the assistant brain and return the
-    full decision (action, reply, reason, matched knowledge).
-    This is for local testing only — it does not send anything to WhatsApp.
-    """
-    result = process_message(payload.message)
-    return result
+    """Run a single message through the assistant brain (local test only)."""
+    return process_message(payload.message)
+
 
 # ---- WhatsApp webhook verification (GET) ---------------------------
 
@@ -87,35 +76,61 @@ def whatsapp_webhook_verify(
     hub_verify_token: str = Query(None, alias="hub.verify_token"),
     hub_challenge: str = Query(None, alias="hub.challenge"),
 ):
-    """
-    Meta calls this to verify the webhook. It sends hub.mode='subscribe',
-    our verify token, and a challenge string. If the token matches ours,
-    we echo the challenge back as plain text to confirm ownership.
-    """
+    """Meta webhook verification handshake."""
     if hub_mode == "subscribe" and hub_verify_token == WHATSAPP_VERIFY_TOKEN:
-        # Meta expects the raw challenge string back, not JSON.
         return PlainTextResponse(content=hub_challenge)
-
-    # Wrong token or mode -> reject.
     raise HTTPException(status_code=403, detail="Verification failed")
+
 
 # ---- WhatsApp webhook receiver (POST) ------------------------------
 
-@app.post("/api/whatsapp/webhook")
-async def whatsapp_webhook_receive(request: Request):
-    """
-    Receives incoming WhatsApp messages from Meta. Parses the payload,
-    runs the full handler pipeline (persist -> controls -> brain ->
-    decide -> audit), and returns 200 quickly (Meta requires a fast 200,
-    or it retries delivery).
+# Track recently-seen WhatsApp message IDs to skip duplicate deliveries.
+_seen_message_ids: set[str] = set()
+_seen_order: list[str] = []
+_SEEN_LIMIT = 500
 
-    NOTE: Signature verification (X-Hub-Signature-256) will be added
-    once a live app secret is available. For now we accept and process.
+
+def _already_processed(payload: dict) -> bool:
+    """
+    Return True if this webhook's message ID was already handled.
+    Meta sometimes re-delivers the same message; this prevents
+    duplicate replies.
+    """
+    try:
+        msg = payload["entry"][0]["changes"][0]["value"]["messages"][0]
+        msg_id = msg["id"]
+    except (KeyError, IndexError):
+        return False  # not a user message; let handler decide
+
+    if msg_id in _seen_message_ids:
+        return True
+
+    _seen_message_ids.add(msg_id)
+    _seen_order.append(msg_id)
+    # Keep the set bounded.
+    if len(_seen_order) > _SEEN_LIMIT:
+        oldest = _seen_order.pop(0)
+        _seen_message_ids.discard(oldest)
+    return False
+
+
+@app.post("/api/whatsapp/webhook")
+async def whatsapp_webhook_receive(request: Request,
+                                   background_tasks: BackgroundTasks):
+    """
+    Receives incoming WhatsApp messages. Returns 200 immediately so Meta
+    does not retry (retries caused duplicate replies), then processes the
+    message in the background. Duplicate message IDs are skipped.
     """
     from whatsapp_handler import handle_incoming
 
     payload = await request.json()
-    result = handle_incoming(payload)
 
-    # Always return 200 so Meta doesn't retry, even if we ignored it.
-    return {"received": True, "result": result}
+    # Skip messages we've already seen (Meta re-deliveries).
+    if _already_processed(payload):
+        return {"received": True, "duplicate": True}
+
+    # Process in the background so we can return 200 right away.
+    background_tasks.add_task(handle_incoming, payload)
+
+    return {"received": True}
