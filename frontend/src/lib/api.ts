@@ -213,3 +213,34 @@ export async function discardDraft(id: string): Promise<void> {
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
 }
+
+// ---- Escalations ----
+
+export interface Escalation {
+  id: string;
+  reason: string;
+  status: string;
+  created_at: string;
+  contact_id: string;
+  contact_name: string | null;
+  contact_wa_id: string | null;
+  message_body: string | null;
+}
+
+export async function listEscalations(): Promise<Escalation[]> {
+  const res = await fetch(`${API_BASE_URL}/api/escalations`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function resolveEscalation(
+  id: string,
+  status: "resolved" | "dismissed"
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/escalations/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}

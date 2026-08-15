@@ -7,6 +7,7 @@ The /api/assistant/test endpoint runs the full assistant brain
 WITHOUT any WhatsApp integration, so we can validate behaviour locally.
 """
 
+from escalations_routes import router as escalations_router
 from drafts_routes import router as drafts_router
 from settings_routes import router as settings_router
 from fastapi import FastAPI, Request, Query, HTTPException
@@ -26,6 +27,7 @@ app.include_router(knowledge_router)
 app.include_router(settings_router)
 app.include_router(contacts_router)
 app.include_router(drafts_router)
+app.include_router(escalations_router)
 
 app.add_middleware(
     CORSMiddleware,
