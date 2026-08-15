@@ -1,0 +1,209 @@
+"""
+WhatsApp incoming-message handler.
+
+Parses Meta's webhook payload, enforces controls (pause, exclusion,
+human takeover, reply mode), runs the assistant brain, persists
+everything to Supabase, sends replies via the Cloud API where
+appropriate, and writes audit logs.
+"""
+
+from supabase_client import supabase
+from assistant import process_message, ESCALATION_ACKNOWLEDGEMENT
+from persistence import (
+    get_or_create_contact,
+    get_or_create_conversation,
+    save_message,
+    write_audit_log,
+)
+from whatsapp_sender import send_text_message
+
+
+def parse_incoming(payload: dict) -> dict | None:
+    """
+    Extract essential fields from Meta's nested webhook payload.
+    Returns {wa_id, name, text, wa_message_id} or None if no text message.
+    """
+    try:
+        entry = payload["entry"][0]
+        change = entry["changes"][0]
+        value = change["value"]
+
+        if "messages" not in value:
+            return None
+
+        message = value["messages"][0]
+        if message.get("type") != "text":
+            return None
+
+        wa_id = message["from"]
+        text = message["text"]["body"]
+        wa_message_id = message["id"]
+
+        name = None
+        if "contacts" in value and value["contacts"]:
+            name = value["contacts"][0].get("profile", {}).get("name")
+
+        return {
+            "wa_id": wa_id,
+            "name": name,
+            "text": text,
+            "wa_message_id": wa_message_id,
+        }
+    except (KeyError, IndexError):
+        return None
+
+
+def _get_agent_settings() -> dict:
+    result = supabase.table("agent_settings").select("*").limit(1).execute()
+    return result.data[0] if result.data else {}
+
+
+def _get_contact_settings(contact_id: str) -> dict:
+    result = (
+        supabase.table("contact_settings")
+        .select("*")
+        .eq("contact_id", contact_id)
+        .execute()
+    )
+    return result.data[0] if result.data else {}
+
+
+def handle_incoming(payload: dict) -> dict:
+    parsed = parse_incoming(payload)
+    if not parsed:
+        return {"status": "ignored", "reason": "No handleable text message."}
+
+    # 1. Persist contact, conversation, inbound message.
+    contact = get_or_create_contact(parsed["wa_id"], parsed["name"])
+    conversation = get_or_create_conversation(contact["id"])
+    inbound = save_message(
+        conversation_id=conversation["id"],
+        contact_id=contact["id"],
+        direction="inbound",
+        sender="contact",
+        body=parsed["text"],
+        wa_message_id=parsed["wa_message_id"],
+    )
+
+    # 2. Load controls.
+    agent = _get_agent_settings()
+    contact_settings = _get_contact_settings(contact["id"])
+
+    reply_mode = agent.get("reply_mode", "draft")
+    is_paused = agent.get("is_paused", False)
+    excluded = contact_settings.get("excluded_from_auto", False)
+    human_takeover = contact_settings.get("human_takeover", False)
+
+    # 3. Control gates.
+    def skip(reason: str, action: str = "skipped"):
+        write_audit_log(
+            action=action,
+            decision_reason=reason,
+            contact_id=contact["id"],
+            message_id=inbound["id"],
+        )
+        return {"status": "no_reply", "reason": reason, "contact_id": contact["id"]}
+
+    if is_paused:
+        return skip("Assistant is paused globally.")
+    if reply_mode == "disabled":
+        return skip("Reply mode is disabled.")
+    if excluded:
+        return skip("Contact is excluded from automatic replies.")
+    if human_takeover:
+        return skip("Human takeover active for this contact.")
+
+    # 4. Run the brain.
+    decision = process_message(parsed["text"])
+
+    # 5. Escalation path.
+    if decision["action"] == "escalate":
+        supabase.table("escalation_queue").insert({
+            "message_id": inbound["id"],
+            "contact_id": contact["id"],
+            "reason": decision["reason"],
+            "status": "pending",
+        }).execute()
+
+        save_message(
+            conversation_id=conversation["id"],
+            contact_id=contact["id"],
+            direction="outbound",
+            sender="ai",
+            body=ESCALATION_ACKNOWLEDGEMENT,
+        )
+        send_result = send_text_message(parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT)
+        write_audit_log(
+            action="escalated",
+            decision_reason=decision["reason"],
+            contact_id=contact["id"],
+            message_id=inbound["id"],
+            metadata={
+                "matched_knowledge": decision["matched_knowledge"],
+                "send_result": send_result,
+            },
+        )
+        return {
+            "status": "escalated",
+            "reply_text": ESCALATION_ACKNOWLEDGEMENT,
+            "would_send": True,
+            "send_result": send_result,
+            "reason": decision["reason"],
+            "contact_id": contact["id"],
+        }
+
+    # 6. Reply path.
+    reply_text = decision["reply_text"]
+
+    if reply_mode == "draft":
+        save_message(
+            conversation_id=conversation["id"],
+            contact_id=contact["id"],
+            direction="outbound",
+            sender="ai",
+            body=reply_text,
+            status="draft",
+        )
+        write_audit_log(
+            action="drafted",
+            decision_reason="Draft mode: reply saved for approval.",
+            contact_id=contact["id"],
+            message_id=inbound["id"],
+            metadata={"matched_knowledge": decision["matched_knowledge"]},
+        )
+        return {
+            "status": "drafted",
+            "reply_text": reply_text,
+            "would_send": False,
+            "reason": "Draft mode — awaiting approval.",
+            "contact_id": contact["id"],
+        }
+
+    # automatic
+    outbound = save_message(
+        conversation_id=conversation["id"],
+        contact_id=contact["id"],
+        direction="outbound",
+        sender="ai",
+        body=reply_text,
+    )
+    send_result = send_text_message(parsed["wa_id"], reply_text)
+    write_audit_log(
+        action="auto_replied",
+        decision_reason=decision["reason"],
+        contact_id=contact["id"],
+        message_id=inbound["id"],
+        metadata={
+            "matched_knowledge": decision["matched_knowledge"],
+            "send_result": send_result,
+        },
+    )
+    return {
+        "status": "auto_replied",
+        "reply_text": reply_text,
+        "would_send": True,
+        "send_result": send_result,
+        "outbound_id": outbound["id"],
+        "reason": decision["reason"],
+        "contact_id": contact["id"],
+    }

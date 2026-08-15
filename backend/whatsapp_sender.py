@@ -1,0 +1,62 @@
+"""
+WhatsApp Cloud API sender.
+
+Sends a text message to a WhatsApp user via Meta's Graph API.
+Requires a live WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID.
+Until a live account is connected, calls will fail at the network step
+(expected) — the decision/persistence layers do not depend on this.
+"""
+
+import httpx
+from whatsapp_config import (
+    WHATSAPP_API_BASE,
+    WHATSAPP_ACCESS_TOKEN,
+    WHATSAPP_PHONE_NUMBER_ID,
+)
+
+
+def send_text_message(to_wa_id: str, text: str) -> dict:
+    """
+    Send a plain text message to a WhatsApp user.
+    Returns a dict describing the outcome.
+    """
+    # Guard: if credentials are still placeholders, don't even try.
+    if (
+        not WHATSAPP_ACCESS_TOKEN
+        or WHATSAPP_ACCESS_TOKEN.startswith("placeholder")
+        or not WHATSAPP_PHONE_NUMBER_ID
+        or WHATSAPP_PHONE_NUMBER_ID.startswith("placeholder")
+    ):
+        return {
+            "sent": False,
+            "reason": "WhatsApp credentials are placeholders (no live account yet).",
+        }
+
+    url = f"{WHATSAPP_API_BASE}/{WHATSAPP_PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "messaging_product": "whatsapp",
+        "to": to_wa_id,
+        "type": "text",
+        "text": {"body": text},
+    }
+
+    try:
+        resp = httpx.post(url, headers=headers, json=body, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        # Meta returns the sent message id under messages[0].id
+        wa_message_id = None
+        if "messages" in data and data["messages"]:
+            wa_message_id = data["messages"][0].get("id")
+        return {"sent": True, "wa_message_id": wa_message_id, "response": data}
+    except httpx.HTTPStatusError as exc:
+        return {
+            "sent": False,
+            "reason": f"HTTP {exc.response.status_code}: {exc.response.text}",
+        }
+    except Exception as exc:
+        return {"sent": False, "reason": str(exc)}
