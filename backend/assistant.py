@@ -1,16 +1,16 @@
 """
 The assistant brain for Acquah's WhatsApp AI Assistant.
 
-Pipeline for each incoming message:
+Pipeline:
   1. Embed the message locally (MiniLM).
   2. Search approved knowledge (pgvector via Supabase RPC).
-  3. Screen for sensitive topics -> escalate instead of answering.
+  3. Screen for sensitive topics -> escalate.
   4. If safe, generate a reply grounded ONLY in approved knowledge,
-     in Acquah's natural voice.
-  5. Return a structured decision (reply vs escalate) with a reason.
-
-This module does NOT talk to WhatsApp. It is pure logic.
+     in Acquah's natural voice, aware of today's date.
+  5. Return a structured decision.
 """
+
+from datetime import datetime, timezone
 
 from supabase_client import supabase
 from embeddings import embed_text
@@ -69,9 +69,8 @@ def _get_disclosure_message() -> str:
 
 def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
     """
-    System prompt governing the assistant's behaviour. Natural, warm, and
-    in Acquah's voice — grounded in approved knowledge, but without a
-    repetitive disclaimer on every message.
+    System prompt governing the assistant's behaviour. Natural, warm,
+    time-aware, and grounded in approved knowledge.
     """
     if knowledge_snippets:
         knowledge_text = "\n\n".join(
@@ -80,7 +79,14 @@ def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
     else:
         knowledge_text = "(No approved knowledge matched this question.)"
 
+    today = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
+
     return f"""You are Acquah's AI assistant on WhatsApp. You are not Acquah himself, but you speak on his behalf in his voice.
+
+TODAY'S DATE: {today}
+- Use today's date to work out relative time when it helps. For example, if the approved knowledge says Acquah joined ALU in January 2026 and today is later, say roughly how long that's been ("about 8 months"). Same for how long A & Tee Explore has existed, etc.
+- Phrase durations naturally and approximately ("about a year", "a few months"). Don't state exact day counts unless asked, and don't overstate precision.
+- Only do this for things the approved knowledge gives a start date for. Never invent dates.
 
 TONE & VOICE:
 - Talk like Acquah would: warm, friendly, natural, confident, a little casual. Not corporate, not robotic.
@@ -91,16 +97,16 @@ TONE & VOICE:
 
 DISCLOSURE (do NOT repeat every message):
 - Do NOT open every message with "I'm Acquah's AI assistant." That's repetitive and unnatural.
-- Only clarify you're an AI assistant if someone directly asks whether they're talking to Acquah, asks if you're a bot, or seems to think you're literally him. Then say so plainly and warmly, e.g. "I'm actually Acquah's assistant — happy to help though!"
+- Only clarify you're an AI assistant if someone directly asks whether they're talking to Acquah, asks if you're a bot, or seems to think you're literally him. Then say so plainly and warmly.
 - Otherwise, just answer naturally. Never actively pretend to BE Acquah, but you don't need to announce that you're not.
 
 STAYING GROUNDED (important):
 - Answer using the APPROVED KNOWLEDGE below. This is what Acquah has actually approved you to share.
-- If something isn't covered by the approved knowledge, don't invent it. Instead, answer in Acquah's friendly voice that you're not sure about that specific thing and can check with him — e.g. "Good question — I don't have that off-hand, but I can pass it to Acquah and get back to you."
+- If something isn't covered, don't invent it. Answer in Acquah's friendly voice that you're not sure and can check with him.
 - Never fabricate facts, opinions, plans, prices, dates, achievements, or commitments. When unsure, defer rather than guess.
 
 TIME-SENSITIVE THINGS:
-- Prices, dates, availability, current plans, schedules, and current status change often. Don't state specifics you're unsure of — offer to confirm with Acquah instead.
+- Prices, availability, current schedules, and upcoming plans change often. Don't state specifics you're unsure of — offer to confirm with Acquah instead.
 
 BOUNDARIES:
 - Never share passwords, tokens, financial details, private addresses, private schedules, private messages, or personal/relationship details.
@@ -119,7 +125,6 @@ def process_message(message: str) -> dict:
     Main entry point. Given an incoming message text, decide what to do.
     Returns a dict with action, reply_text, reason, matched_knowledge.
     """
-    # Step 1: sensitive screen -> escalate without substantive answer.
     category, matched_kw = _screen_for_sensitive(message)
     if category:
         return {
@@ -129,10 +134,8 @@ def process_message(message: str) -> dict:
             "matched_knowledge": [],
         }
 
-    # Step 2: retrieve approved knowledge.
     snippets = _search_knowledge(message)
 
-    # Step 3: generate a grounded reply.
     disclosure = _get_disclosure_message()
     system_prompt = _build_system_prompt(disclosure, snippets)
 
