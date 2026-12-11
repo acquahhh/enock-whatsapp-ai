@@ -7,6 +7,8 @@ everything to Supabase, sends replies via the Cloud API where
 appropriate, and writes audit logs.
 """
 
+import traceback
+
 from supabase_client import supabase
 from assistant import process_message, ESCALATION_ACKNOWLEDGEMENT
 from persistence import (
@@ -79,9 +81,48 @@ def _get_contact_settings(contact_id: str) -> dict:
     return result.data[0] if result.data else {}
 
 
+def describe_ignored(payload: dict) -> str:
+    """
+    Say in one short line what a webhook that isn't a text message was:
+    a delivery status (with Meta's error, if the send failed), another
+    kind of message (image, sticker, reaction...), or another event.
+    """
+    try:
+        change = payload["entry"][0]["changes"][0]
+        value = change.get("value", {})
+    except (KeyError, IndexError, TypeError):
+        return "unreadable payload"
+
+    if value.get("statuses"):
+        st = value["statuses"][0]
+        to = st.get("recipient_id", "")
+        line = f"status '{st.get('status')}' for ...{to[-4:]}" if to else f"status '{st.get('status')}'"
+        errors = st.get("errors") or []
+        if errors:
+            err = errors[0]
+            detail = (err.get("error_data") or {}).get("details") or err.get("message", "")
+            line += f", error {err.get('code')}: {err.get('title', '')} {detail}".rstrip()
+        return line
+
+    if value.get("messages"):
+        return f"message of type '{value['messages'][0].get('type')}' (only text is handled)"
+
+    return f"event '{change.get('field', 'unknown')}' with no message"
+
+
 def handle_incoming(payload: dict) -> dict:
+    try:
+        return _handle_incoming(payload)
+    except Exception as exc:  # background task: make the failure visible
+        print(f"[whatsapp] error while handling webhook: {exc!r}", flush=True)
+        traceback.print_exc()
+        raise
+
+
+def _handle_incoming(payload: dict) -> dict:
     parsed = parse_incoming(payload)
     if not parsed:
+        print(f"[whatsapp] ignored: {describe_ignored(payload)}", flush=True)
         return {"status": "ignored", "reason": "No handleable text message."}
 
     _log("message received", parsed["wa_id"])
