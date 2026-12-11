@@ -46,6 +46,7 @@ httpx_stub.post = fake_post
 import assistant  # noqa: E402
 import whatsapp_handler  # noqa: E402
 import whatsapp_sender  # noqa: E402
+import media  # noqa: E402
 
 
 def webhook(message: dict, contact: dict) -> dict:
@@ -90,6 +91,30 @@ class ParseIncomingTests(unittest.TestCase):
         self.assertEqual(parsed["wa_id"], "RW.13491208655302741918")
         self.assertEqual(parsed["name"], "Sam")
 
+    def test_sticker_and_voice_note_are_read(self):
+        sticker = webhook(
+            {"from": "250780522282", "id": "wamid.S", "timestamp": "1", "type": "sticker",
+             "sticker": {"id": "STK", "sha256": "x", "mime_type": "image/webp"}},
+            {"profile": {"name": "A"}, "wa_id": "250780522282"},
+        )
+        parsed = whatsapp_handler.parse_incoming(sticker)
+        self.assertEqual(parsed["kind"], "sticker")
+        self.assertEqual(parsed["media"]["id"], "STK")
+        voice = webhook(
+            {"from": "250780522282", "id": "wamid.V", "timestamp": "1", "type": "audio",
+             "audio": {"id": "AUD", "mime_type": "audio/ogg; codecs=opus", "voice": True}},
+            {"profile": {"name": "A"}, "wa_id": "250780522282"},
+        )
+        self.assertEqual(whatsapp_handler.parse_incoming(voice)["kind"], "audio")
+
+    def test_image_is_still_ignored(self):
+        image = webhook(
+            {"from": "250780522282", "id": "wamid.I", "timestamp": "1", "type": "image",
+             "image": {"id": "IMG"}},
+            {"profile": {"name": "A"}, "wa_id": "250780522282"},
+        )
+        self.assertIsNone(whatsapp_handler.parse_incoming(image))
+
     def test_status_update_is_ignored(self):
         payload = {"entry": [{"changes": [{"field": "messages", "value": {
             "statuses": [{"status": "delivered", "recipient_id": "250780522282"}]}}]}]}
@@ -115,6 +140,14 @@ class SendAddressingTests(unittest.TestCase):
     def test_no_quote_without_reply_to(self):
         whatsapp_sender.send_text_message("250780522282", "hi", "999")
         self.assertNotIn("context", sent[0][1])
+
+    def test_sticker_payload(self):
+        whatsapp_sender.send_sticker_message("RW.1", "MEDIA9", "999")
+        url, body = sent[0]
+        self.assertEqual(url, "https://graph.example/999/messages")
+        self.assertEqual(body["type"], "sticker")
+        self.assertEqual(body["sticker"], {"id": "MEDIA9"})
+        self.assertEqual(body["recipient"], "RW.1")
 
     def test_user_id_goes_in_recipient(self):
         whatsapp_sender.send_text_message("RW.13491208655302741918", "hi", "999")
@@ -178,7 +211,9 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.originals = {name: getattr(h, name) for name in [
             "supabase", "get_or_create_contact", "get_or_create_conversation",
             "get_recent_messages", "save_message", "write_audit_log",
-            "process_message", "REPLY_WAIT_SECONDS", "REPLY_GAP_SECONDS", "time"]}
+            "process_message", "REPLY_WAIT_SECONDS", "REPLY_GAP_SECONDS", "time",
+            "download_media", "transcribe_audio", "save_sticker", "list_stickers",
+            "media_id_for"]}
         self.original_post = httpx_stub.post
 
         h.REPLY_WAIT_SECONDS = 0
@@ -189,8 +224,16 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         h.get_recent_messages = lambda conversation_id, limit=20: self.rows[-limit:]
         h.write_audit_log = lambda **kwargs: self.audit.append(kwargs)
 
-        def fake_brain(texts, history=None):
+        self.saved_stickers = []
+        h.download_media = lambda media_id: (b"OggS-audio", "audio/ogg; codecs=opus")
+        h.transcribe_audio = lambda data, mime: "I'm outside, come down"
+        h.save_sticker = lambda sticker, context: self.saved_stickers.append((sticker, context))
+        h.list_stickers = lambda: [{"id": "st-1", "context": "LMAO", "times_seen": 3}]
+        h.media_id_for = lambda sticker_id, phone_number_id: "MEDIA-" + sticker_id
+
+        def fake_brain(texts, history=None, stickers=None):
             self.model_calls.append((texts, history))
+            self.offered_stickers = stickers
             reply = "nice, Kigali in December is a vibe"
             return {"action": "reply", "reply_text": reply,
                     "replies": [{"reply_to": len(texts), "text": reply}],
@@ -221,6 +264,64 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
              "type": "text", "text": {"body": text}},
             {"profile": {"name": "youfoundme.e"}, "user_id": self.BSUID},
         )
+
+    def media_payload(self, kind, media, msg_id="wamid.MEDIA"):
+        return webhook(
+            {"from_user_id": self.BSUID, "id": msg_id, "timestamp": "1",
+             "type": kind, kind: media},
+            {"profile": {"name": "youfoundme.e"}, "user_id": self.BSUID},
+        )
+
+    def test_voice_note_is_transcribed_and_answered(self):
+        self.use_settings({"reply_mode": "automatic"})
+        result = whatsapp_handler.handle_incoming(self.media_payload(
+            "audio", {"id": "AUDIO1", "mime_type": "audio/ogg; codecs=opus", "voice": True},
+            "wamid.VOICE"))
+        self.assertEqual(result["status"], "auto_replied")
+        self.assertEqual(self.rows[0]["body"], "[voice note] I'm outside, come down")
+        self.assertEqual(self.model_calls[0][0], ["[voice note] I'm outside, come down"])
+        self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.VOICE"})
+
+    def test_voice_note_that_cant_be_transcribed_is_still_saved(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.transcribe_audio = lambda data, mime: None
+        whatsapp_handler.handle_incoming(self.media_payload(
+            "audio", {"id": "AUDIO2", "mime_type": "audio/ogg"}))
+        self.assertEqual(self.rows[0]["body"], "[voice note]")
+
+    def test_incoming_sticker_is_saved_with_what_was_being_said(self):
+        self.use_settings({"reply_mode": "automatic"})
+        self.rows.append({"direction": "inbound", "body": "the guy can't take banter",
+                          "status": "sent"})
+        sticker = {"id": "STK1", "sha256": "abc", "mime_type": "image/webp", "animated": False}
+        whatsapp_handler.handle_incoming(self.media_payload("sticker", sticker, "wamid.STK"))
+        self.assertEqual(self.saved_stickers, [(sticker, "the guy can't take banter")])
+        self.assertEqual(self.rows[1]["body"], "[sticker]")
+
+    def test_bot_sends_a_saved_sticker_when_the_model_picks_one(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.process_message = lambda texts, history=None, stickers=None: {
+            "action": "reply", "reply_text": "LMAO", "replies": [{"reply_to": 1, "text": "LMAO"}],
+            "sticker": stickers[0]["label"], "reason": "banter", "matched_knowledge": []}
+        result = whatsapp_handler.handle_incoming(self.payload("he can't take banter", "wamid.B"))
+        self.assertTrue(result["send_result"]["sent"])
+        self.assertEqual(sent[0][1]["text"]["body"], "LMAO")
+        self.assertEqual(sent[1][1]["type"], "sticker")
+        self.assertEqual(sent[1][1]["sticker"], {"id": "MEDIA-st-1"})
+        self.assertEqual(sent[1][1]["recipient"], self.BSUID)
+        self.assertEqual(self.rows[-1], {"direction": "outbound", "body": "[sticker]",
+                                         "wa_message_id": None, "status": "sent"})
+
+    def test_no_sticker_offered_right_after_one_was_sent(self):
+        self.use_settings({"reply_mode": "automatic"})
+        self.rows.append({"direction": "outbound", "body": "[sticker]", "status": "sent"})
+        whatsapp_handler.handle_incoming(self.payload("haha", "wamid.H"))
+        self.assertEqual(self.offered_stickers, [])
+
+    def test_saved_stickers_are_offered_to_the_model(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.handle_incoming(self.payload("haha", "wamid.H"))
+        self.assertEqual(self.offered_stickers, [{"label": "s1", "context": "LMAO"}])
 
     def use_settings(self, agent):
         whatsapp_handler.supabase = FakeSupabase({"agent_settings": [agent], "contact_settings": []})
@@ -275,7 +376,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.assertEqual(sent, [])
 
         # The middle text was overtaken too, so only the newest text's run answers.
-        h.process_message = lambda texts, history=None: (
+        h.process_message = lambda texts, history=None, stickers=None: (
             self.model_calls.append((texts, history)) or {
                 "action": "reply", "reply_text": "Okay\nAt night?",
                 "replies": [{"reply_to": 2, "text": "Okay"},
@@ -314,7 +415,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
 
     def test_escalation_sends_acknowledgement(self):
         self.use_settings({"reply_mode": "automatic"})
-        whatsapp_handler.process_message = lambda text, history=None: {
+        whatsapp_handler.process_message = lambda text, history=None, stickers=None: {
             "action": "escalate", "reason": "needs a human", "matched_knowledge": []}
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "escalated")
@@ -340,6 +441,57 @@ class ParseRepliesTests(unittest.TestCase):
 
     def test_broken_json_sends_nothing(self):
         self.assertEqual(assistant.parse_replies('{"replies": [{"reply_to": 1, "text": ', 1), [])
+
+
+class TranscriptionTests(unittest.TestCase):
+    def setUp(self):
+        sent.clear()
+        self.original_key, self.original_post = media.GROQ_API_KEY, httpx_stub.post
+
+    def tearDown(self):
+        media.GROQ_API_KEY, httpx_stub.post = self.original_key, self.original_post
+
+    def test_no_key_means_no_transcription(self):
+        media.GROQ_API_KEY = ""
+        self.assertIsNone(media.transcribe_audio(b"audio", "audio/ogg"))
+        self.assertEqual(sent, [])
+
+    def test_voice_note_goes_to_groq_whisper(self):
+        media.GROQ_API_KEY = "test-key"
+        calls = []
+
+        class Reply:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"text": " see you at 7 "}
+
+        def groq_post(url, headers=None, data=None, files=None, timeout=None):
+            calls.append((url, data, files))
+            return Reply()
+
+        httpx_stub.post = groq_post
+        self.assertEqual(media.transcribe_audio(b"audio", "audio/ogg; codecs=opus"), "see you at 7")
+        url, data, files = calls[0]
+        self.assertEqual(url, "https://api.groq.com/openai/v1/audio/transcriptions")
+        self.assertEqual(data["model"], "whisper-large-v3-turbo")
+        self.assertEqual(files["file"][0], "voice.ogg")
+        self.assertEqual(files["file"][2], "audio/ogg")
+
+
+class StickerChoiceTests(unittest.TestCase):
+    def test_only_offered_stickers_can_be_chosen(self):
+        raw = '{"replies": [], "sticker": "s2"}'
+        self.assertEqual(assistant.parse_sticker_choice(raw, ["s1", "s2"]), "s2")
+        self.assertIsNone(assistant.parse_sticker_choice(raw, ["s1"]))
+        self.assertIsNone(assistant.parse_sticker_choice("haha", ["s1"]))
+
+    def test_sticker_list_appears_in_the_prompt_only_when_offered(self):
+        with_stickers = assistant._build_system_prompt(
+            "", [], [{"label": "s1", "context": "LMAO"}])
+        self.assertIn('[s1] people sent it around: "LMAO"', with_stickers)
+        self.assertNotIn("STICKERS YOU CAN SEND", assistant._build_system_prompt("", []))
 
 
 class AssistantHistoryTests(unittest.TestCase):

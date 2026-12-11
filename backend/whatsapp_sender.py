@@ -78,3 +78,40 @@ def send_text_message(
         }
     except Exception as exc:
         return {"sent": False, "reason": str(exc)}
+
+def send_sticker_message(
+    to_wa_id: str, media_id: str, phone_number_id: str | None = None
+) -> dict:
+    """Send a sticker (an uploaded WebP file's media id) to a WhatsApp user."""
+    sender_id = phone_number_id or WHATSAPP_PHONE_NUMBER_ID
+    if not WHATSAPP_ACCESS_TOKEN or not sender_id:
+        return {"sent": False, "reason": "WhatsApp credentials are missing."}
+    body = {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "type": "sticker",
+        "sticker": {"id": media_id},
+    }
+    if to_wa_id.isdigit():
+        body["to"] = to_wa_id
+    else:
+        body["recipient"] = to_wa_id
+    try:
+        resp = httpx.post(
+            f"{WHATSAPP_API_BASE}/{sender_id}/messages",
+            headers={
+                "Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}",
+                "Content-Type": "application/json",
+            },
+            json=body,
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return {"sent": True, "response": resp.json()}
+    except httpx.HTTPStatusError as exc:
+        return {
+            "sent": False,
+            "reason": f"HTTP {exc.response.status_code}: {exc.response.text}",
+        }
+    except Exception as exc:
+        return {"sent": False, "reason": str(exc)}

@@ -62,7 +62,8 @@ def _get_disclosure_message() -> str:
     return ""
 
 
-def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
+def _build_system_prompt(disclosure: str, knowledge_snippets: list,
+                         stickers: list | None = None) -> str:
     """First-person, casual, time-aware system prompt grounded in knowledge."""
     if knowledge_snippets:
         knowledge_text = "\n\n".join(
@@ -72,6 +73,20 @@ def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
         knowledge_text = "(Nothing specific on file for this one.)"
 
     today = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
+
+    if stickers:
+        sticker_lines = "\n".join(
+            f'[{st["label"]}] people sent it around: "{(st.get("context") or "no context")[:120]}"'
+            for st in stickers
+        )
+        sticker_text = f"""
+STICKERS YOU CAN SEND:
+- Now and then, when one clearly fits the mood, you can send one of these saved stickers, beside your text or instead of it. Most replies should have no sticker.
+- To send one, add "sticker" with its label to your JSON, e.g. "sticker": "s2".
+{sticker_lines}
+"""
+    else:
+        sticker_text = ""
 
     return f"""You are Acquah's AI assistant, answering his WhatsApp in his voice. Write in the first person, the way Acquah himself would text ("I", "my", "me"). The approved knowledge below is about Acquah; speak about it as your own life and work.
 
@@ -115,6 +130,11 @@ AWKWARD OR PROVOCATIVE MESSAGES:
 - Questions about my sex life or sexuality, sexual comments, and bait like "why are you gay": don't answer, don't confirm or deny anything, and never say "good question" or that you'll get back to them.
 - Brush it off in one short, light line and move on to something else. If they keep pushing, say calmly that you're not getting into that.
 
+VOICE NOTES AND STICKERS:
+- "[voice note]" followed by words is what they said in a voice note. Answer it like a text.
+- "[voice note]" on its own means you couldn't hear it. Say you can't listen to voice notes right now and ask them to type it.
+- "[sticker]" means they sent a sticker. React lightly if it fits; it doesn't always need a reply. A "[sticker]" from you in the earlier chat is a sticker you sent.
+
 PEOPLE:
 - Don't assume anyone's gender from their name. Use their name, or "they", unless they've told you.
 
@@ -131,11 +151,11 @@ HOW TO REPLY (format):
 - Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
 - A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
 - Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
-- Send at least one reply, and keep each one short, like a text.
+- Send at least one reply (or just a sticker, if you can send one), and keep each one short, like a text.
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
 - reply_to is the number of the text you're answering.
-
+{sticker_text}
 KNOWLEDGE ABOUT ME (Acquah):
 {knowledge_text}
 """
@@ -164,6 +184,30 @@ def number_texts(texts: list[str]) -> str:
     return "\n".join(f"[{i}] {t}" for i, t in enumerate(texts, 1))
 
 
+def _load_answer(raw: str):
+    """Pull the JSON object out of the model's answer. Returns (data, cleaned)."""
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+        cleaned = cleaned.strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            return json.loads(cleaned[start:end + 1]), cleaned
+        except ValueError:
+            pass
+    return None, cleaned
+
+
+def parse_sticker_choice(raw: str, labels: list[str]) -> str | None:
+    """The saved sticker the model chose to send, if it's one it was offered."""
+    data, _ = _load_answer(raw)
+    choice = data.get("sticker") if isinstance(data, dict) else None
+    return choice if isinstance(choice, str) and choice in labels else None
+
+
 def parse_replies(raw: str, count: int) -> list[dict]:
     """
     Read the model's answer into a list of {"reply_to": n, "text": "..."},
@@ -171,22 +215,9 @@ def parse_replies(raw: str, count: int) -> list[dict]:
     in the order the texts were sent. If the model didn't answer in JSON,
     its whole answer becomes one reply to the newest text.
     """
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:]
-        cleaned = cleaned.strip()
-
-    data = None
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start != -1 and end > start:
-        try:
-            data = json.loads(cleaned[start:end + 1])
-        except ValueError:
-            data = None
+    data, cleaned = _load_answer(raw)
     if data is None:
-        if start != -1 and '"replies"' in cleaned:
+        if "{" in cleaned and '"replies"' in cleaned:
             return []  # broken JSON: send nothing rather than raw JSON
         return [{"reply_to": count, "text": cleaned}] if cleaned else []
 
@@ -207,12 +238,15 @@ def parse_replies(raw: str, count: int) -> list[dict]:
     return [{"reply_to": n, "text": replies[n]} for n in sorted(replies)]
 
 
-def process_message(message, history: list[dict] | None = None) -> dict:
+def process_message(message, history: list[dict] | None = None,
+                    stickers: list[dict] | None = None) -> dict:
     """
     Decide what to do with incoming text. message is one text, or a list of
     texts sent in a row. history is the earlier chat as model turns (see
-    history_to_turns). On a reply, "replies" lists each answer with the
-    1-based number of the text it answers.
+    history_to_turns). stickers lists saved stickers the bot may send, as
+    {"label", "context"}. On a reply, "replies" lists each answer with the
+    1-based number of the text it answers, and "sticker" is the label of a
+    sticker to send, or None.
     """
     texts = [message] if isinstance(message, str) else list(message)
     joined = "\n".join(texts)
@@ -228,7 +262,7 @@ def process_message(message, history: list[dict] | None = None) -> dict:
 
     snippets = _search_knowledge(joined)
     disclosure = _get_disclosure_message()
-    system_prompt = _build_system_prompt(disclosure, snippets)
+    system_prompt = _build_system_prompt(disclosure, snippets, stickers)
 
     try:
         raw = generate_reply(system_prompt, number_texts(texts), history)
@@ -241,7 +275,8 @@ def process_message(message, history: list[dict] | None = None) -> dict:
         }
 
     replies = parse_replies(raw, len(texts))
-    if not replies:
+    sticker = parse_sticker_choice(raw, [st["label"] for st in stickers or []])
+    if not replies and not sticker:
         return {
             "action": "escalate",
             "reply_text": ESCALATION_ACKNOWLEDGEMENT,
@@ -252,6 +287,7 @@ def process_message(message, history: list[dict] | None = None) -> dict:
     return {
         "action": "reply",
         "replies": replies,
+        "sticker": sticker,
         "reply_text": "\n".join(r["text"] for r in replies),
         "reason": (
             "Answered from approved knowledge."
