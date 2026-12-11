@@ -1,5 +1,38 @@
 // Central API helper. Reads the backend base URL from the Vite env var.
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"
+).replace(/\/+$/, "");
+
+// ---- Admin key ----
+// The backend only answers dashboard requests that carry the admin key.
+// It is typed once into the dashboard and kept in this browser only.
+
+const ADMIN_KEY_STORAGE = "enock-admin-key";
+
+export function getAdminKey(): string {
+  return localStorage.getItem(ADMIN_KEY_STORAGE) ?? "";
+}
+
+export function setAdminKey(key: string): void {
+  localStorage.setItem(ADMIN_KEY_STORAGE, key.trim());
+}
+
+export function clearAdminKey(): void {
+  localStorage.removeItem(ADMIN_KEY_STORAGE);
+}
+
+// fetch() plus the admin key header, for every dashboard call.
+function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Admin-Key", getAdminKey());
+  return fetch(url, { ...init, headers });
+}
+
+// Returns true when the saved admin key is accepted by the backend.
+export async function checkAdminKey(): Promise<boolean> {
+  const res = await apiFetch(`${API_BASE_URL}/api/settings`);
+  return res.ok;
+}
 
 export interface HealthResponse {
   status: string;
@@ -28,7 +61,7 @@ export interface AssistantDecision {
 }
 
 export async function testAssistant(message: string): Promise<AssistantDecision> {
-  const res = await fetch(`${API_BASE_URL}/api/assistant/test`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/assistant/test`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
@@ -59,13 +92,13 @@ export interface KnowledgeInput {
 }
 
 export async function listKnowledge(): Promise<KnowledgeDocument[]> {
-  const res = await fetch(`${API_BASE_URL}/api/knowledge`);
+  const res = await apiFetch(`${API_BASE_URL}/api/knowledge`);
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
 
 export async function createKnowledge(input: KnowledgeInput): Promise<KnowledgeDocument> {
-  const res = await fetch(`${API_BASE_URL}/api/knowledge`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/knowledge`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -78,7 +111,7 @@ export async function updateKnowledge(
   id: string,
   input: KnowledgeInput
 ): Promise<KnowledgeDocument> {
-  const res = await fetch(`${API_BASE_URL}/api/knowledge/${id}`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/knowledge/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -88,7 +121,7 @@ export async function updateKnowledge(
 }
 
 export async function deleteKnowledge(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/knowledge/${id}`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/knowledge/${id}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
@@ -123,13 +156,13 @@ export interface AgentSettingsInput {
 }
 
 export async function getSettings(): Promise<AgentSettings> {
-  const res = await fetch(`${API_BASE_URL}/api/settings`);
+  const res = await apiFetch(`${API_BASE_URL}/api/settings`);
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
 
 export async function updateSettings(input: AgentSettingsInput): Promise<AgentSettings> {
-  const res = await fetch(`${API_BASE_URL}/api/settings`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -155,7 +188,7 @@ export interface ContactSettingsInput {
 }
 
 export async function listContacts(): Promise<Contact[]> {
-  const res = await fetch(`${API_BASE_URL}/api/contacts`);
+  const res = await apiFetch(`${API_BASE_URL}/api/contacts`);
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
@@ -164,7 +197,7 @@ export async function updateContactSettings(
   contactId: string,
   input: ContactSettingsInput
 ): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/contacts/${contactId}/settings`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/contacts/${contactId}/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -186,13 +219,13 @@ export interface Draft {
 }
 
 export async function listDrafts(): Promise<Draft[]> {
-  const res = await fetch(`${API_BASE_URL}/api/drafts`);
+  const res = await apiFetch(`${API_BASE_URL}/api/drafts`);
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
 
 export async function editDraft(id: string, body: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/drafts/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ body }),
@@ -201,14 +234,14 @@ export async function editDraft(id: string, body: string): Promise<void> {
 }
 
 export async function approveDraft(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}/approve`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/drafts/${id}/approve`, {
     method: "POST",
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
 }
 
 export async function discardDraft(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/drafts/${id}`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/drafts/${id}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
@@ -228,7 +261,7 @@ export interface Escalation {
 }
 
 export async function listEscalations(): Promise<Escalation[]> {
-  const res = await fetch(`${API_BASE_URL}/api/escalations`);
+  const res = await apiFetch(`${API_BASE_URL}/api/escalations`);
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
   return res.json();
 }
@@ -237,7 +270,7 @@ export async function resolveEscalation(
   id: string,
   status: "resolved" | "dismissed"
 ): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/escalations/${id}`, {
+  const res = await apiFetch(`${API_BASE_URL}/api/escalations/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
