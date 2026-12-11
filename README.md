@@ -75,6 +75,13 @@ copy frontend\.env.example frontend\.env.local
 ```
 
 Fill in real values in later phases. **Never commit real `.env` files.**
+The backend also needs `ADMIN_API_KEY` (a long random string); the dashboard
+asks for the same value once.
+
+### Deploying online
+
+See [docs/DEPLOY.md](docs/DEPLOY.md) for the free Render setup (backend,
+dashboard and a keep-awake pinger).
 
 ### Keys and secrets
 
