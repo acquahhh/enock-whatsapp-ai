@@ -44,10 +44,16 @@ def send_text_message(
     }
     body = {
         "messaging_product": "whatsapp",
-        "to": to_wa_id,
+        "recipient_type": "individual",
         "type": "text",
         "text": {"body": text},
     }
+    # A phone number goes in "to". A business-scoped user ID (someone who
+    # uses a WhatsApp username, e.g. "RW.1234...") goes in "recipient".
+    if to_wa_id.isdigit():
+        body["to"] = to_wa_id
+    else:
+        body["recipient"] = to_wa_id
 
     try:
         resp = httpx.post(url, headers=headers, json=body, timeout=30)

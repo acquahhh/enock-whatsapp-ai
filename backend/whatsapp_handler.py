@@ -32,6 +32,11 @@ def parse_incoming(payload: dict) -> dict | None:
     Returns {wa_id, name, text, wa_message_id, phone_number_id} or None if
     no text message. phone_number_id is the business number that received
     the message, so the reply goes out from that same number.
+
+    wa_id is the sender's phone number when Meta includes it. Meta leaves
+    the phone number out for people who use a WhatsApp username and haven't
+    been in touch in the last 30 days; then wa_id is their business-scoped
+    user ID (BSUID, e.g. "RW.1234..."), which replies can be sent to as well.
     """
     try:
         entry = payload["entry"][0]
@@ -45,15 +50,21 @@ def parse_incoming(payload: dict) -> dict | None:
         if message.get("type") != "text":
             return None
 
-        wa_id = message["from"]
+        contact = (value.get("contacts") or [{}])[0]
+        wa_id = (
+            message.get("from")
+            or contact.get("wa_id")
+            or message.get("from_user_id")
+            or contact.get("user_id")
+        )
+        if not wa_id:
+            print("[whatsapp] ignored: text message with no sender ID", flush=True)
+            return None
+
         text = message["text"]["body"]
         wa_message_id = message["id"]
-
         phone_number_id = value.get("metadata", {}).get("phone_number_id")
-
-        name = None
-        if "contacts" in value and value["contacts"]:
-            name = value["contacts"][0].get("profile", {}).get("name")
+        name = contact.get("profile", {}).get("name")
 
         return {
             "wa_id": wa_id,
@@ -62,23 +73,9 @@ def parse_incoming(payload: dict) -> dict | None:
             "wa_message_id": wa_message_id,
             "phone_number_id": phone_number_id,
         }
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, TypeError) as exc:
+        print(f"[whatsapp] ignored: could not read message, missing {exc!r}", flush=True)
         return None
-
-
-def _get_agent_settings() -> dict:
-    result = supabase.table("agent_settings").select("*").limit(1).execute()
-    return result.data[0] if result.data else {}
-
-
-def _get_contact_settings(contact_id: str) -> dict:
-    result = (
-        supabase.table("contact_settings")
-        .select("*")
-        .eq("contact_id", contact_id)
-        .execute()
-    )
-    return result.data[0] if result.data else {}
 
 
 def describe_ignored(payload: dict) -> str:
