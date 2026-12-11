@@ -8,6 +8,7 @@ appropriate, and writes audit logs.
 """
 
 import os
+import re
 import time
 import traceback
 
@@ -70,17 +71,43 @@ def _voice_note_text(media: dict) -> str:
     return f"[voice note] {words}" if words else "[voice note]"
 
 
-def _sticker_options(recent: list[dict]) -> dict[str, dict]:
-    """Saved stickers the bot may send now, by label (s1, s2...)."""
-    if any(m.get("direction") == "outbound" and m.get("body") == "[sticker]"
-           for m in recent[-STICKER_COOLDOWN:]):
+def _sticker_options(recent: list[dict], answering_sticker: bool = False,
+                     skip_sha: str | None = None) -> dict[str, dict]:
+    """
+    Saved stickers the bot may send now, by label (s1, s2...). The cooldown
+    keeps stickers occasional, but a sticker sent to the bot can always get
+    one back. The sticker they just sent is left out, so it isn't echoed.
+    """
+    if not answering_sticker and any(
+            m.get("direction") == "outbound" and m.get("body") == "[sticker]"
+            for m in recent[-STICKER_COOLDOWN:]):
         return {}
     try:
-        rows = list_stickers()
+        rows = [r for r in list_stickers() if not skip_sha or r.get("sha256") != skip_sha]
     except Exception as exc:
         print(f"[whatsapp] saved stickers unavailable: {exc}", flush=True)
         return {}
     return {f"s{i}": row for i, row in enumerate(rows, 1)}
+
+
+def _closest_sticker(options: dict[str, dict], recent: list[dict]) -> str | None:
+    """
+    The saved sticker whose context shares the most words with the last few
+    messages, or the most-shared one if none match. Used when someone sent a
+    sticker and the model didn't pick one to send back.
+    """
+    if not options:
+        return None
+    words = set(re.findall(r"[\w']+", " ".join(
+        (m.get("body") or "").lower() for m in recent[-6:])))
+    words -= {"sticker", "voice", "note"}
+
+    def overlap(label):
+        context = (options[label].get("context") or "").lower()
+        return len(words & set(re.findall(r"[\w']+", context)))
+
+    best = max(options, key=overlap)
+    return best if overlap(best) else next(iter(options))
 
 
 def _log(event: str, wa_id: str, detail: str = "") -> None:
@@ -217,12 +244,7 @@ def _handle_incoming(payload: dict) -> dict:
         body = _voice_note_text(parsed["media"])
     elif parsed["kind"] == "sticker":
         body = "[sticker]"
-        try:
-            before = get_recent_messages(conversation["id"], 3)
-            context = " / ".join(m["body"] for m in before if m.get("body"))
-            save_sticker(parsed["media"], context)
-        except Exception as exc:
-            print(f"[whatsapp] sticker not saved: {exc}", flush=True)
+        before = get_recent_messages(conversation["id"], 3)
     inbound = save_message(
         conversation_id=conversation["id"],
         contact_id=contact["id"],
@@ -231,6 +253,14 @@ def _handle_incoming(payload: dict) -> dict:
         body=body,
         wa_message_id=parsed["wa_message_id"],
     )
+    # Keep the sticker after the message is saved, so a slow download never
+    # holds the message back and the texts of a burst stay in order.
+    if parsed["kind"] == "sticker":
+        try:
+            context = " / ".join(m["body"] for m in before if m.get("body"))
+            save_sticker(parsed["media"], context)
+        except Exception as exc:
+            _log("sticker not saved", parsed["wa_id"], str(exc)[:300])
 
     # 2. Wait briefly for more texts, then answer everything unanswered
     #    together. If a newer text arrived, its own run will answer.
@@ -276,12 +306,22 @@ def _handle_incoming(payload: dict) -> dict:
         return skip("Human takeover active for this contact.")
 
     # 5. Run the brain on the whole burst, with the earlier chat.
-    sticker_options = _sticker_options(recent)
+    answering_sticker = bool(unanswered) and unanswered[-1].get("body") == "[sticker]"
+    sticker_options = _sticker_options(
+        recent, answering_sticker,
+        (parsed.get("media") or {}).get("sha256") if parsed["kind"] == "sticker" else None)
+    _log("thinking", parsed["wa_id"], f"{len(incoming_texts)} message(s) to answer")
+    started = time.monotonic()
     decision = process_message(
         incoming_texts, history,
         stickers=[{"label": k, "context": v.get("context") or ""}
                   for k, v in sticker_options.items()],
     )
+
+    _log("decided", parsed["wa_id"],
+         f"{decision['action']}, {len(decision.get('replies') or [])} text(s)"
+         + (f", sticker {decision['sticker']}" if decision.get("sticker") else "")
+         + f", {time.monotonic() - started:.1f}s")
 
     # 6. Escalation path.
     if decision["action"] == "escalate":
@@ -379,7 +419,10 @@ def _handle_incoming(payload: dict) -> dict:
             _log("replied", parsed["wa_id"])
         else:
             _log("send failed", parsed["wa_id"], result.get("reason", ""))
-    chosen = sticker_options.get(decision.get("sticker") or "")
+    label = decision.get("sticker")
+    if answering_sticker and not label:
+        label = _closest_sticker(sticker_options, recent)
+    chosen = sticker_options.get(label or "")
     if chosen:
         try:
             if send_results and REPLY_GAP_SECONDS > 0:

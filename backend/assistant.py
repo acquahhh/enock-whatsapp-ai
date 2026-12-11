@@ -82,6 +82,7 @@ def _build_system_prompt(disclosure: str, knowledge_snippets: list,
         sticker_text = f"""
 STICKERS YOU CAN SEND:
 - Now and then, when one clearly fits the mood, you can send one of these saved stickers after your text. Most replies should have no sticker, and you still always write a text reply.
+- When they've just sent you a sticker, always send one back: pick the saved sticker whose mood best fits theirs and the chat, and add a short text too.
 - To send one, add "sticker" with its label to your JSON, e.g. "sticker": "s2".
 {sticker_lines}
 """

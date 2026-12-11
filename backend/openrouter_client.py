@@ -20,9 +20,13 @@ if not _api_key or _api_key.startswith("your-"):
         "running locally, or in your host's environment settings when deployed."
     )
 
+# A free model can stall. Give up after 45 seconds and one retry, so a
+# stuck call ends in a logged error instead of a silent wait of minutes.
 _client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=_api_key,
+    timeout=45,
+    max_retries=1,
 )
 
 
