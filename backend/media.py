@@ -21,13 +21,19 @@ def _auth() -> dict:
     return {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"}
 
 
+def _check(resp, step: str) -> None:
+    """Raise with Meta's own error text, so the logs say what went wrong."""
+    if resp.status_code >= 400:
+        raise RuntimeError(f"{step} failed ({resp.status_code}): {resp.text[:300]}")
+
+
 def download_media(media_id: str) -> tuple[bytes, str]:
     """Download a file someone sent. Returns (bytes, mime type)."""
     info = httpx.get(f"{WHATSAPP_API_BASE}/{media_id}", headers=_auth(), timeout=30)
-    info.raise_for_status()
+    _check(info, "media lookup")
     meta = info.json()
     file = httpx.get(meta["url"], headers=_auth(), timeout=60, follow_redirects=True)
-    file.raise_for_status()
+    _check(file, "media download")
     return file.content, meta.get("mime_type") or file.headers.get("content-type", "")
 
 
@@ -40,7 +46,7 @@ def upload_media(data: bytes, mime_type: str, phone_number_id: str) -> str:
         files={"file": ("file.webp" if "webp" in mime_type else "file", data, mime_type)},
         timeout=60,
     )
-    resp.raise_for_status()
+    _check(resp, "media upload")
     return resp.json()["id"]
 
 

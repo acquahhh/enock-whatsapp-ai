@@ -545,3 +545,50 @@ class AssistantHistoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StickerAlwaysGetsATextTests(unittest.TestCase):
+    def setUp(self):
+        self.originals = (assistant._search_knowledge, assistant._get_disclosure_message,
+                          assistant.generate_reply)
+        assistant._search_knowledge = lambda message: []
+        assistant._get_disclosure_message = lambda: ""
+
+    def tearDown(self):
+        (assistant._search_knowledge, assistant._get_disclosure_message,
+         assistant.generate_reply) = self.originals
+
+    def answer(self, raw, texts, stickers=None):
+        assistant.generate_reply = lambda system, message, history=None: raw
+        return assistant.process_message(texts, [], stickers=stickers)
+
+    def test_stickers_with_no_reply_get_a_light_text_not_an_escalation(self):
+        result = self.answer('{"replies": []}', ["[sticker]", "[sticker]", "[sticker]"])
+        self.assertEqual(result["action"], "reply")
+        self.assertEqual(result["replies"], [{"reply_to": 3, "text": "😂"}])
+
+    def test_sticker_only_answer_still_comes_with_a_text(self):
+        result = self.answer('{"replies": [], "sticker": "s1"}', ["lol"],
+                             [{"label": "s1", "context": "lol"}])
+        self.assertEqual(result["sticker"], "s1")
+        self.assertEqual(result["replies"], [{"reply_to": 1, "text": "😂"}])
+
+    def test_empty_answer_to_a_text_still_escalates(self):
+        self.assertEqual(self.answer('{"replies": []}', ["what's your rate?"])["action"],
+                         "escalate")
+
+    def test_prompt_asks_for_a_text_reply_to_stickers(self):
+        prompt = assistant._build_system_prompt("", [])
+        self.assertIn("Always answer it with a short, light text", prompt)
+        self.assertNotIn("doesn't always need a reply", prompt)
+
+
+class MediaErrorTests(unittest.TestCase):
+    def test_meta_error_text_is_kept(self):
+        class Bad:
+            status_code = 400
+            text = '{"error":{"message":"Param file must be a file with one of the following types"}}'
+        with self.assertRaises(RuntimeError) as caught:
+            media._check(Bad(), "media upload")
+        self.assertIn("media upload failed (400)", str(caught.exception))
+        self.assertIn("Param file must be a file", str(caught.exception))
