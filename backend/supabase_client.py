@@ -18,10 +18,15 @@ load_dotenv()
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
-if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+if (
+    not SUPABASE_URL
+    or not SUPABASE_SERVICE_ROLE_KEY
+    or SUPABASE_SERVICE_ROLE_KEY.startswith("your-")
+):
     raise RuntimeError(
-        "Missing Supabase credentials. "
-        "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in backend/.env"
+        "Missing Supabase credentials. Set SUPABASE_URL and "
+        "SUPABASE_SERVICE_ROLE_KEY in backend/.env when running locally, "
+        "or in your host's environment settings when deployed."
     )
 
 # Single shared client instance for the whole backend.
