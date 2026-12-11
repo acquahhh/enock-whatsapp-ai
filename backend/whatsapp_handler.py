@@ -27,7 +27,9 @@ def _log(event: str, wa_id: str, detail: str = "") -> None:
 def parse_incoming(payload: dict) -> dict | None:
     """
     Extract essential fields from Meta's nested webhook payload.
-    Returns {wa_id, name, text, wa_message_id} or None if no text message.
+    Returns {wa_id, name, text, wa_message_id, phone_number_id} or None if
+    no text message. phone_number_id is the business number that received
+    the message, so the reply goes out from that same number.
     """
     try:
         entry = payload["entry"][0]
@@ -45,6 +47,8 @@ def parse_incoming(payload: dict) -> dict | None:
         text = message["text"]["body"]
         wa_message_id = message["id"]
 
+        phone_number_id = value.get("metadata", {}).get("phone_number_id")
+
         name = None
         if "contacts" in value and value["contacts"]:
             name = value["contacts"][0].get("profile", {}).get("name")
@@ -54,6 +58,7 @@ def parse_incoming(payload: dict) -> dict | None:
             "name": name,
             "text": text,
             "wa_message_id": wa_message_id,
+            "phone_number_id": phone_number_id,
         }
     except (KeyError, IndexError):
         return None
@@ -141,7 +146,9 @@ def handle_incoming(payload: dict) -> dict:
             sender="ai",
             body=ESCALATION_ACKNOWLEDGEMENT,
         )
-        send_result = send_text_message(parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT)
+        send_result = send_text_message(
+            parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT, parsed["phone_number_id"]
+        )
         _log("escalated", parsed["wa_id"], decision["reason"])
         if not send_result.get("sent"):
             _log("send failed", parsed["wa_id"], send_result.get("reason", ""))
@@ -200,7 +207,9 @@ def handle_incoming(payload: dict) -> dict:
         sender="ai",
         body=reply_text,
     )
-    send_result = send_text_message(parsed["wa_id"], reply_text)
+    send_result = send_text_message(
+        parsed["wa_id"], reply_text, parsed["phone_number_id"]
+    )
     if send_result.get("sent"):
         _log("replied", parsed["wa_id"])
     else:

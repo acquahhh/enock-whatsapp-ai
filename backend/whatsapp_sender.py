@@ -15,24 +15,29 @@ from whatsapp_config import (
 )
 
 
-def send_text_message(to_wa_id: str, text: str) -> dict:
+def send_text_message(
+    to_wa_id: str, text: str, phone_number_id: str | None = None
+) -> dict:
     """
     Send a plain text message to a WhatsApp user.
+    phone_number_id is the business number to send from. Pass the number
+    that received the message; it falls back to WHATSAPP_PHONE_NUMBER_ID.
     Returns a dict describing the outcome.
     """
+    sender_id = phone_number_id or WHATSAPP_PHONE_NUMBER_ID
     # Guard: if credentials are still placeholders, don't even try.
     if (
         not WHATSAPP_ACCESS_TOKEN
         or WHATSAPP_ACCESS_TOKEN.startswith("placeholder")
-        or not WHATSAPP_PHONE_NUMBER_ID
-        or WHATSAPP_PHONE_NUMBER_ID.startswith("placeholder")
+        or not sender_id
+        or sender_id.startswith("placeholder")
     ):
         return {
             "sent": False,
             "reason": "WhatsApp credentials are placeholders (no live account yet).",
         }
 
-    url = f"{WHATSAPP_API_BASE}/{WHATSAPP_PHONE_NUMBER_ID}/messages"
+    url = f"{WHATSAPP_API_BASE}/{sender_id}/messages"
     headers = {
         "Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
