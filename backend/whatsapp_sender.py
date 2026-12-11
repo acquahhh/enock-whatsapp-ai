@@ -16,12 +16,17 @@ from whatsapp_config import (
 
 
 def send_text_message(
-    to_wa_id: str, text: str, phone_number_id: str | None = None
+    to_wa_id: str,
+    text: str,
+    phone_number_id: str | None = None,
+    reply_to: str | None = None,
 ) -> dict:
     """
     Send a plain text message to a WhatsApp user.
     phone_number_id is the business number to send from. Pass the number
     that received the message; it falls back to WHATSAPP_PHONE_NUMBER_ID.
+    reply_to is the WhatsApp id of a message to quote, so the reply shows
+    tagged to that message in the chat.
     Returns a dict describing the outcome.
     """
     sender_id = phone_number_id or WHATSAPP_PHONE_NUMBER_ID
@@ -54,6 +59,8 @@ def send_text_message(
         body["to"] = to_wa_id
     else:
         body["recipient"] = to_wa_id
+    if reply_to:
+        body["context"] = {"message_id": reply_to}
 
     try:
         resp = httpx.post(url, headers=headers, json=body, timeout=30)

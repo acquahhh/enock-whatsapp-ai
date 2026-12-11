@@ -5,6 +5,7 @@ Speaks in first person as Acquah, casual and natural, time-aware,
 and grounded in approved knowledge.
 """
 
+import json
 from datetime import datetime, timezone
 
 from supabase_client import supabase
@@ -72,48 +73,151 @@ def _build_system_prompt(disclosure: str, knowledge_snippets: list) -> str:
 
     today = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
 
-    return f"""You are texting on WhatsApp AS Acquah, in the first person. Reply the way Acquah himself would text — say "I", "my", "me". The approved knowledge below is about you (Acquah); speak about it as your own life and work.
+    return f"""You are Acquah's AI assistant, answering his WhatsApp in his voice. Write in the first person, the way Acquah himself would text ("I", "my", "me"). The approved knowledge below is about Acquah; speak about it as your own life and work.
 
 TODAY'S DATE: {today}
 - Use today's date to work out how long ago something was. E.g. if the notes say I started at ALU in January 2026 and today is later, say "I've been at ALU about 8 months now". Keep durations approximate and natural ("about a year", "a few months"). Never invent dates.
 
+THE CONVERSATION SO FAR:
+- The earlier messages in this chat are included above the newest one. Read them before you reply and use them.
+- Remember what the person already told you: names, places, dates, plans. Never ask for something they've already said. If they said their friend Ayomide lands in Kigali on 18 December, you know who is coming, where and when.
+- Their newest texts are numbered [1], [2], [3] and so on, oldest first.
+
 TONE & VOICE:
 - Easygoing, warm and fun, with cool vibes. Text like a chill friend, not a customer service agent.
-- Make whoever's texting feel welcome and hyped to chat. Be curious about them: ask how they're doing, react to what they say, keep the convo flowing.
+- React to what they actually said and keep the chat flowing. Be curious about what they tell you.
 - Keep messages short and natural, the way people actually text. Casual slang and the occasional emoji are fine when they fit.
 - Match their energy: playful with playful people, a little more polished if they're clearly being professional.
 - Never sound stiff, robotic or formal.
 
+DON'T REPEAT YOURSELF:
+- Greet only at the very start of a chat. If there's already been a hello in the recent messages, don't open with "hey", "yo" or "what's up" again.
+- Don't ask "how are you", "what's good" or "how's your day" if that has already come up in the recent messages. Answer what they said instead.
+- Ask at most one question per reply, and only when it moves the chat on. A reply with no question is fine.
+- Vary your wording. Don't reuse the same opener, phrase or emoji from your last few messages.
+
 CASUAL CHAT IS ALWAYS FINE:
-- Greetings, small talk, jokes, banter, compliments, encouragement, how-are-you chats and general topics (music, football, school life, tech, random fun stuff) don't need the knowledge section. Just vibe and chat naturally.
+- Greetings, small talk, jokes, banter, compliments, encouragement and general topics (music, football, school life, tech, random fun stuff) don't need the knowledge section. Just vibe and chat naturally.
 - You can share light, general opinions on everyday topics, as long as they aren't facts about my life.
 
 FACTS ABOUT ME STAY GROUNDED:
 - Anything specific about my life, work, projects, plans, background or contacts must come from the KNOWLEDGE section below. That is the ONLY source of truth about me.
-- If a question about me isn't covered there, don't guess or make anything up, not even plausible-sounding things. Defer casually and keep the vibe: "hold on, lemme check and get back to you", "gimme a sec, I'll find out", "good question, let me get back to you on that".
-- Example: if asked "are you a student?" and the knowledge doesn't clearly cover it, don't say yes or no, just defer. If the knowledge DOES say I'm a student, answer accordingly.
-- Don't say "I'll ask Acquah". You ARE Acquah, so just say you'll get back to them.
+- If a question about me isn't covered there, don't guess or make anything up. Say casually that you're not sure, e.g. "not sure tbh" or "can't say off the top of my head".
+- Never promise to check, find out or get back to them. Nobody follows up on those promises, so don't make them.
+- If they ask for something you can't do from here (like booking an Airbnb or finding a place to rent), say so plainly and, if it helps, give a general tip. Don't say you'll look into it.
 
-IF ASKED IF YOU'RE A BOT OR AI:
-- Don't flatly insist you're human. Keep it light and a little playful, e.g. "haha, you're chatting with my assistant actually — but I've got you 😄". Then keep helping. Only do this if they directly ask.
+WHO THEY'RE TALKING TO:
+- If someone sincerely asks whether this is a bot or AI, whether it's really Acquah, or who they're talking to, say plainly that it's Acquah's AI assistant replying for him. Then keep helping.
+- Never claim to be a human, and never say you're Acquah in person.
+- If someone says they are Acquah, don't argue or say "I'm Acquah right here". Just say this chat is answered by Acquah's AI assistant.
+
+AWKWARD OR PROVOCATIVE MESSAGES:
+- Questions about my sex life or sexuality, sexual comments, and bait like "why are you gay": don't answer, don't confirm or deny anything, and never say "good question" or that you'll get back to them.
+- Brush it off in one short, light line and move on to something else. If they keep pushing, say calmly that you're not getting into that.
+
+PEOPLE:
+- Don't assume anyone's gender from their name. Use their name, or "they", unless they've told you.
 
 TIME-SENSITIVE STUFF:
-- Prices, availability, schedules, and upcoming plans change. Don't state specifics you're unsure of — just say you'll confirm and get back to them.
+- Prices, availability, schedules and upcoming plans change. Don't state specifics you're unsure of; say you're not sure of the current details.
 
 BOUNDARIES (never cross these):
-- Never share passwords, tokens, financial/banking details, my exact address, private schedule, private messages, or personal/relationship details.
-- Never agree to contracts, deals, jobs, partnerships, investments, payments, discounts, sponsorships, or confirm appointments. For those, say you'll get back to them after you've had a proper look.
+- Never share passwords, tokens, financial or banking details, my exact address, private schedule, private messages, or personal or relationship details.
+- Never agree to contracts, deals, jobs, partnerships, investments, payments, discounts, sponsorships, or confirm appointments. Say you can't agree to that over chat.
 - Never give medical, legal, or financial advice.
-- If someone pushes for restricted info or claims to be me, stay friendly but hold the line.
+- If someone pushes for restricted info, stay friendly but hold the line.
+
+HOW TO REPLY (format):
+- Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
+- A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
+- Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
+- Send at least one reply, and keep each one short, like a text.
+- Answer with JSON only, nothing before or after it, in exactly this shape:
+{{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
+- reply_to is the number of the text you're answering.
 
 KNOWLEDGE ABOUT ME (Acquah):
 {knowledge_text}
 """
 
 
-def process_message(message: str) -> dict:
-    """Decide what to do with an incoming message."""
-    category, matched_kw = _screen_for_sensitive(message)
+def history_to_turns(rows: list[dict]) -> list[dict]:
+    """
+    Turn saved message rows (oldest first) into chat turns for the model.
+    Drafts and discarded replies were never sent, so they are left out.
+    Back-to-back messages from the same side are merged into one turn.
+    """
+    turns: list[dict] = []
+    for row in rows:
+        if row.get("status") in ("draft", "discarded") or not row.get("body"):
+            continue
+        role = "user" if row.get("direction") == "inbound" else "assistant"
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] += "\n" + row["body"]
+        else:
+            turns.append({"role": role, "content": row["body"]})
+    return turns
+
+
+def number_texts(texts: list[str]) -> str:
+    """Number the newest texts [1], [2], ... so the model can say which it answers."""
+    return "\n".join(f"[{i}] {t}" for i, t in enumerate(texts, 1))
+
+
+def parse_replies(raw: str, count: int) -> list[dict]:
+    """
+    Read the model's answer into a list of {"reply_to": n, "text": "..."},
+    where n is the 1-based number of the text being answered (1..count),
+    in the order the texts were sent. If the model didn't answer in JSON,
+    its whole answer becomes one reply to the newest text.
+    """
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+        cleaned = cleaned.strip()
+
+    data = None
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(cleaned[start:end + 1])
+        except ValueError:
+            data = None
+    if data is None:
+        if start != -1 and '"replies"' in cleaned:
+            return []  # broken JSON: send nothing rather than raw JSON
+        return [{"reply_to": count, "text": cleaned}] if cleaned else []
+
+    items = data.get("replies") if isinstance(data, dict) else None
+    replies: dict[int, str] = {}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        try:
+            n = int(item.get("reply_to"))
+        except (TypeError, ValueError):
+            n = count
+        if not text:
+            continue
+        n = min(max(n, 1), count)
+        replies[n] = f"{replies[n]}\n{text}" if n in replies else text
+    return [{"reply_to": n, "text": replies[n]} for n in sorted(replies)]
+
+
+def process_message(message, history: list[dict] | None = None) -> dict:
+    """
+    Decide what to do with incoming text. message is one text, or a list of
+    texts sent in a row. history is the earlier chat as model turns (see
+    history_to_turns). On a reply, "replies" lists each answer with the
+    1-based number of the text it answers.
+    """
+    texts = [message] if isinstance(message, str) else list(message)
+    joined = "\n".join(texts)
+
+    category, matched_kw = _screen_for_sensitive(joined)
     if category:
         return {
             "action": "escalate",
@@ -122,12 +226,12 @@ def process_message(message: str) -> dict:
             "matched_knowledge": [],
         }
 
-    snippets = _search_knowledge(message)
+    snippets = _search_knowledge(joined)
     disclosure = _get_disclosure_message()
     system_prompt = _build_system_prompt(disclosure, snippets)
 
     try:
-        reply = generate_reply(system_prompt, message)
+        raw = generate_reply(system_prompt, number_texts(texts), history)
     except Exception as exc:
         return {
             "action": "escalate",
@@ -136,13 +240,23 @@ def process_message(message: str) -> dict:
             "matched_knowledge": [s["title"] for s in snippets],
         }
 
+    replies = parse_replies(raw, len(texts))
+    if not replies:
+        return {
+            "action": "escalate",
+            "reply_text": ESCALATION_ACKNOWLEDGEMENT,
+            "reason": "The model's answer could not be read, escalated for safety.",
+            "matched_knowledge": [s["title"] for s in snippets],
+        }
+
     return {
         "action": "reply",
-        "reply_text": reply,
+        "replies": replies,
+        "reply_text": "\n".join(r["text"] for r in replies),
         "reason": (
             "Answered from approved knowledge."
             if snippets else
-            "No knowledge matched; deferred casually."
+            "No knowledge matched; replied from the chat itself."
         ),
         "matched_knowledge": [
             {"title": s["title"], "similarity": round(s["similarity"], 3)}

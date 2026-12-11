@@ -1,8 +1,8 @@
 """
 OpenRouter generation client (OpenAI-compatible).
 Reads the API key and model from environment variables.
-Exposes generate_reply() which sends a system + user prompt
-and returns the model's text response.
+Exposes generate_reply() which sends a system prompt, the recent chat
+and the newest message, and returns the model's text response.
 """
 
 import os
@@ -26,17 +26,21 @@ _client = OpenAI(
 )
 
 
-def generate_reply(system_prompt: str, user_message: str) -> str:
+def generate_reply(
+    system_prompt: str, user_message: str, history: list[dict] | None = None
+) -> str:
     """
-    Send a system prompt + user message to the model and return the reply text.
+    Send a system prompt, the recent chat (history) and the newest message
+    to the model and return the reply text. history is a list of
+    {"role": "user" | "assistant", "content": "..."} turns, oldest first.
     Raises on API errors so the caller can decide how to handle failures.
     """
+    messages = [{"role": "system", "content": system_prompt}]
+    messages += history or []
+    messages.append({"role": "user", "content": user_message})
     response = _client.chat.completions.create(
         model=_model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message},
-        ],
-        temperature=0.3,  # low temp = more consistent, rule-following replies
+        messages=messages,
+        temperature=0.6,  # a little variety so replies don't repeat themselves
     )
     return response.choices[0].message.content.strip()
