@@ -14,8 +14,11 @@ load_dotenv()
 _api_key = os.getenv("OPENROUTER_API_KEY")
 _model = os.getenv("OPENROUTER_MODEL", "openai/gpt-oss-20b:free")
 
-if not _api_key:
-    raise RuntimeError("OPENROUTER_API_KEY missing from backend/.env")
+if not _api_key or _api_key.startswith("your-"):
+    raise RuntimeError(
+        "OPENROUTER_API_KEY is not set. Put your key in backend/.env when "
+        "running locally, or in your host's environment settings when deployed."
+    )
 
 _client = OpenAI(
     base_url="https://openrouter.ai/api/v1",

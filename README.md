@@ -76,6 +76,17 @@ copy frontend\.env.example frontend\.env.local
 
 Fill in real values in later phases. **Never commit real `.env` files.**
 
+### Keys and secrets
+
+- Real keys go only in `backend/.env` (local) or in your host's environment
+  settings (deployed). Both `.env` files are ignored by git.
+- The `.env.example` files are public and must hold placeholders only.
+- The backend reads every key with `os.getenv(...)` and stops with a clear
+  error if one is missing.
+- If a key ever lands in a commit, treat it as leaked: create a new key
+  with the provider and turn the old one off. Deleting the file is not enough,
+  because old commits keep it.
+
 ---
 
 ## Verifying the Connection

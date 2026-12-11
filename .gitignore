@@ -12,10 +12,12 @@ frontend/dist/
 frontend/.vite/
 
 # ---------- Environment / secrets ----------
+# Real env files hold keys and must never be committed.
+# Only the *.example files (placeholders) are tracked.
 .env
-.env.local
-.env.*.local
+.env.*
 *.env
+!.env.example
 
 # ---------- Editor / OS ----------
 .vscode/

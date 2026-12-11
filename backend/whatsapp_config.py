@@ -18,7 +18,10 @@ WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
 
 # The verify token must exist for the webhook handshake to work.
 if not WHATSAPP_VERIFY_TOKEN:
-    raise RuntimeError("WHATSAPP_VERIFY_TOKEN missing from backend/.env")
+    raise RuntimeError(
+        "WHATSAPP_VERIFY_TOKEN is not set. Put it in backend/.env when "
+        "running locally, or in your host's environment settings when deployed."
+    )
 
 # Graph API base URL for sending messages (used later).
 WHATSAPP_API_BASE = "https://graph.facebook.com/v21.0"
