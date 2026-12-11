@@ -10,3 +10,4 @@ __pycache__/
 fly.toml
 Dockerfile
 .dockerignore
+tests/
