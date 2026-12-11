@@ -1,0 +1,12 @@
+# Never copy secrets or local-only files into the image.
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.pyc
+.model_cache/
+fly.toml
+Dockerfile
+.dockerignore

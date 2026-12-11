@@ -1,43 +1,47 @@
-# Deploying the WhatsApp AI online (free)
+# Deploying the WhatsApp AI online
 
-This guide puts the **backend** (FastAPI) and the **dashboard** (React) on
-[Render](https://render.com), so the assistant answers WhatsApp messages all
-day without your laptop. Every step is yours to do; the commands are for
-Windows PowerShell, like the README.
+This guide puts the **backend** (FastAPI) on [Fly.io](https://fly.io) and the
+**dashboard** (React) on [Vercel](https://vercel.com), so the assistant answers
+WhatsApp messages all day without your laptop. Every step is yours to do; the
+commands are for Windows PowerShell, like the README.
 
 ## What you get, and what it costs
 
 | Part | Where | Cost | Limits to know |
 | --- | --- | --- | --- |
-| Backend | Render free web service | $0 | 512 MB RAM. Sleeps after 15 minutes with no traffic and takes about a minute to wake. 750 free hours a month per Render workspace. |
-| Dashboard | Render static site | $0 | Static sites are always free and are served from Render's CDN. |
-| Keep-awake pinger | UptimeRobot free | $0 | 50 monitors, one check every 5 minutes. |
+| Backend | Fly.io, one `shared-cpu-1x` machine with 512 MB in Amsterdam | About $3.80 a month, covered by Fly's free $5 of usage each month | Fly needs a card on file before it gives the $5. The machine never sleeps. If a month's usage goes over $5, Fly bills the difference instead of stopping the app. |
+| Dashboard | Vercel Hobby plan | $0 | 100 GB of data transfer a month, far more than a personal dashboard uses. |
 
 Why these choices:
 
-- A sleeping backend would miss or delay WhatsApp messages. UptimeRobot calls
-  `/api/keepalive` every 5 minutes, so the backend never reaches 15 idle
-  minutes. One always-awake service uses about 744 of the 750 free hours in a
-  31-day month, so **don't run a second free web service in the same Render
-  workspace** with a pinger on it.
-- `/api/keepalive` also makes one tiny database read, because Supabase's free
-  plan pauses a project after about a week with little activity.
-- The old embedding setup (PyTorch + sentence-transformers) needs more than
-  512 MB of RAM. This branch switches to **fastembed**, which runs the same
-  `all-MiniLM-L6-v2` model through ONNX Runtime with much less memory. The
-  vectors should match the ones already stored in Supabase; step 2 checks it.
-- If you ever outgrow the free plan, Render's smallest paid instance is
-  $7/month (512 MB, never sleeps), and you can then delete the UptimeRobot
-  monitor.
+- The backend has to be awake whenever WhatsApp sends a message. Fly's
+  machine stays on all the time (`auto_stop_machines = "off"` in
+  `backend/fly.toml`), so there's no pinger to set up and no wake-up delay.
+- 512 MB is enough because the backend now uses **fastembed** (the same
+  `all-MiniLM-L6-v2` model, run through ONNX Runtime) instead of PyTorch.
+- The `Dockerfile` in `backend/` is a standard container, so the same backend
+  can later move to any host that runs Docker images.
 
-## New environment variables in this branch
+## Environment variables
 
-| Name | What it is |
-| --- | --- |
-| `ADMIN_API_KEY` | Long random string. Every dashboard route now needs it in the `X-Admin-Key` header, and the dashboard asks for it once. Without this, anyone who found the backend URL could read your contacts or approve and send drafts. |
-| `WHATSAPP_APP_SECRET` | Your Meta app secret. When set, the backend rejects webhook calls that Meta did not sign. Leave it empty locally so `simulate_whatsapp.py` keeps working. |
-| `ALLOWED_ORIGINS` | The dashboard URL(s) allowed to call the API from a browser, comma separated. Locally it defaults to `http://localhost:5173,http://localhost:5174`. |
-| `EMBEDDING_BACKEND` | `fastembed` (default) or `sentence-transformers` (the old library, only if you install it yourself). |
+The backend reads these. Secrets are set with `fly secrets set` and never go
+in git.
+
+| Name | Secret? | What it is |
+| --- | --- | --- |
+| `SUPABASE_URL` | yes | Supabase > Project Settings > API (`https://<ref>.supabase.co`, no slash at the end) |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | Supabase service role (secret) key |
+| `OPENROUTER_API_KEY` | yes | OpenRouter key |
+| `WHATSAPP_VERIFY_TOKEN` | yes | The verify token you use with Meta now |
+| `WHATSAPP_ACCESS_TOKEN` | yes | Meta app > WhatsApp > API Setup |
+| `WHATSAPP_PHONE_NUMBER_ID` | yes | Meta app > WhatsApp > API Setup |
+| `WHATSAPP_APP_SECRET` | yes | Meta app > App settings > Basic > App secret. When set, the backend rejects webhook calls that Meta did not sign. Leave it empty locally so `simulate_whatsapp.py` keeps working. |
+| `ADMIN_API_KEY` | yes | A long random string. Every dashboard route needs it, and the dashboard asks for it once per browser. |
+| `ALLOWED_ORIGINS` | no | The dashboard's URL, e.g. `https://enock-whatsapp-ai.vercel.app` |
+| `OPENROUTER_MODEL`, `EMBEDDING_BACKEND` | no | Already set in `backend/fly.toml` |
+
+The dashboard reads one value, `VITE_API_BASE_URL` (the backend's URL), which
+you set in Vercel.
 
 ---
 
@@ -52,19 +56,17 @@ ones and turn the old ones off:
 - **OpenRouter:** openrouter.ai > Keys > create a new key, then delete the old
   one.
 
-Put the new values in your local `backend/.env`. You'll paste them into
-Render in step 4.
+Put the new values in your local `backend/.env`.
 
-## Step 1. Get the branch on your laptop
+## Step 1. Get the latest code
 
 ```powershell
 cd path\to\enock-whatsapp-ai
-git fetch origin
-git checkout deploy/render-hosting
+git checkout main
+git pull
 ```
 
-`git fetch` downloads the new branch from GitHub, and `git checkout` switches
-your folder to it.
+`git pull` downloads what was merged on GitHub (including this guide).
 
 ## Step 2. Check the new embeddings match the old ones
 
@@ -83,8 +85,8 @@ python compare_embeddings.py
   prints how similar the two vectors are.
 
 Every line should start with **0.9999** or higher. If any line is lower,
-don't deploy yet: the knowledge already in Supabase would then need
-re-embedding first (re-saving each document in the dashboard does that).
+don't deploy yet: the knowledge already in Supabase would need re-embedding
+first (re-saving each document in the dashboard does that).
 
 ## Step 3. Run it locally with the new setup
 
@@ -98,8 +100,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 - `download_model.py` saves the model in `backend\.model_cache` (git ignores
   this folder).
 - The last command prints a random string. Open `backend\.env` and add it as
-  `ADMIN_API_KEY=...` (this is your **local** admin key; keep it private).
-  Also leave `WHATSAPP_APP_SECRET=` empty locally.
+  `ADMIN_API_KEY=...`. Leave `WHATSAPP_APP_SECRET=` empty locally.
 
 Start the backend:
 
@@ -107,7 +108,7 @@ Start the backend:
 uvicorn main:app --reload
 ```
 
-In a **second terminal**, check the dashboard still builds and runs:
+In a **second terminal**, check the dashboard builds and runs:
 
 ```powershell
 cd frontend
@@ -116,114 +117,174 @@ npm run build
 npm run dev
 ```
 
-- `npm run build` runs the TypeScript check and makes the production build,
-  which is what Render will do (Render skips the type check, but it's good to
-  know it passes).
-- Open http://localhost:5173. The dashboard now shows an **Admin key** box.
-  Paste the same `ADMIN_API_KEY` and press **Unlock dashboard**. Your panels
-  should load as before, and the Assistant Tester should still find knowledge.
+Open http://localhost:5173, paste your `ADMIN_API_KEY` into the **Admin key**
+box and press **Unlock dashboard**. The panels should load as before, and the
+Assistant Tester should still find knowledge.
 
-## Step 4. Merge, then create the services on Render
+## Step 4. Set up Fly.io and deploy the backend
 
-1. On GitHub, open the pull request for `deploy/render-hosting`, mark it
-   ready, and merge it into `main`.
-2. Go to https://render.com and sign up with your GitHub account (choose
-   **acquahhh**). Allow Render to see the `enock-whatsapp-ai` repo.
-3. In Render, click **New** > **Blueprint**, pick `acquahhh/enock-whatsapp-ai`,
-   branch `main`. Render reads `render.yaml` and shows two services:
-   `enock-whatsapp-ai-backend` and `enock-whatsapp-ai-dashboard`.
-4. Render asks for every value marked `sync: false`. Fill them in:
-
-   | Name | Where to find it |
-   | --- | --- |
-   | `SUPABASE_URL` | Supabase > Project Settings > API (`https://<ref>.supabase.co`, no slash at the end) |
-   | `SUPABASE_SERVICE_ROLE_KEY` | The **new** key from step 0 |
-   | `OPENROUTER_API_KEY` | The **new** key from step 0 |
-   | `WHATSAPP_VERIFY_TOKEN` | The same verify token you use with Meta now (from your local `.env`) |
-   | `WHATSAPP_ACCESS_TOKEN` | Meta app > WhatsApp > API Setup (see the note on token expiry below) |
-   | `WHATSAPP_PHONE_NUMBER_ID` | Meta app > WhatsApp > API Setup |
-   | `WHATSAPP_APP_SECRET` | Meta app > App settings > Basic > App secret > Show |
-   | `ALLOWED_ORIGINS` | `https://enock-whatsapp-ai-dashboard.onrender.com` |
-   | `VITE_API_BASE_URL` | `https://enock-whatsapp-ai-backend.onrender.com` |
-
-   `ADMIN_API_KEY` isn't asked: Render generates it for you.
-
-5. Click **Apply**. The first backend build takes several minutes because it
-   downloads the model.
-
-If Render gives a service a different URL (it adds a few letters when a name
-is taken), open each service's **Environment** page, fix `ALLOWED_ORIGINS`
-and `VITE_API_BASE_URL` to the real URLs, and click **Manual Deploy** >
-**Deploy latest commit** on both services. The dashboard needs a new build
-after any change to `VITE_API_BASE_URL`, because Vite bakes it into the files.
-
-## Step 5. Check the backend is live
+Install the Fly command line tool (official installer), then close and reopen
+PowerShell so the `fly` command is found:
 
 ```powershell
-curl.exe https://enock-whatsapp-ai-backend.onrender.com/api/health
-curl.exe https://enock-whatsapp-ai-backend.onrender.com/api/keepalive
+iwr https://fly.io/install.ps1 -useb | iex
 ```
 
-Both should print `"status":"ok"`. (`curl.exe` and not `curl`, because in
-PowerShell `curl` is a different command.)
+Create your account and sign in (this opens the browser):
 
-Then get the admin key Render generated: backend service > **Environment** >
-`ADMIN_API_KEY` > reveal and copy it. Open
-https://enock-whatsapp-ai-dashboard.onrender.com, paste it into the
-**Admin key** box and unlock. You'll do this once per browser.
+```powershell
+fly auth signup
+```
+
+In the Fly dashboard, go to **Billing** and add a card. Fly gives the $5 of
+free usage each month only after a card is on file.
+
+Create the app. The name must be unique on Fly:
+
+```powershell
+cd path\to\enock-whatsapp-ai\backend
+fly apps create enock-whatsapp-ai
+```
+
+If it says the name is taken, pick another (for example
+`enock-whatsapp-ai-acq`), run the command again with it, and change the
+`app = "..."` line at the top of `backend/fly.toml` to the same name.
+
+Make a **new** admin key for the live server (different from your local one):
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Set the secrets. Replace each `...` with the real value; quotes keep special
+characters safe:
+
+```powershell
+fly secrets set SUPABASE_URL="..." SUPABASE_SERVICE_ROLE_KEY="..." OPENROUTER_API_KEY="..."
+fly secrets set WHATSAPP_VERIFY_TOKEN="..." WHATSAPP_ACCESS_TOKEN="..." WHATSAPP_PHONE_NUMBER_ID="..." WHATSAPP_APP_SECRET="..."
+fly secrets set ADMIN_API_KEY="..."
+```
+
+`fly secrets set` stores each value encrypted on Fly; it never goes into git or
+the image. (PowerShell keeps a history of typed commands. If you'd rather not
+leave keys there, you can add the same secrets on the app's **Secrets** page in
+the Fly dashboard instead.)
+
+Deploy:
+
+```powershell
+fly deploy --ha=false
+```
+
+- `fly deploy` builds the `Dockerfile`, downloads the model into the image
+  and starts the machine. The first build takes several minutes.
+- `--ha=false` makes **one** machine. Without it, Fly starts two for
+  redundancy, which doubles the cost and goes past the free $5.
+
+Check it:
+
+```powershell
+fly status
+curl.exe https://enock-whatsapp-ai.fly.dev/api/health
+curl.exe https://enock-whatsapp-ai.fly.dev/api/keepalive
+```
+
+Both `curl.exe` lines should print `"status":"ok"` (use your app name in the
+URL if you changed it). `curl.exe` and not `curl`, because in PowerShell
+`curl` is a different command. `fly status` should show **one** machine,
+`started`. If something fails, `fly logs` shows what the server printed.
+
+## Step 5. Deploy the dashboard on Vercel
+
+1. Go to https://vercel.com and sign up with your GitHub account
+   (**acquahhh**). Choose the free Hobby plan.
+2. Click **Add New** > **Project**, and import `acquahhh/enock-whatsapp-ai`.
+3. Next to **Root Directory**, click **Edit** and choose `frontend`.
+   Vercel reads `frontend/vercel.json` for the build settings.
+4. Open **Environment Variables** and add
+   `VITE_API_BASE_URL` = `https://enock-whatsapp-ai.fly.dev` (your app's URL,
+   no slash at the end).
+5. Click **Deploy**. When it finishes, Vercel shows the dashboard's address,
+   such as `https://enock-whatsapp-ai.vercel.app`.
+
+Now allow that address to call the backend:
+
+```powershell
+cd path\to\enock-whatsapp-ai\backend
+fly secrets set ALLOWED_ORIGINS="https://enock-whatsapp-ai.vercel.app"
+```
+
+Use the exact address Vercel showed, with no slash at the end. Fly restarts
+the machine with the new setting.
+
+Open the dashboard address, paste the **live** `ADMIN_API_KEY` from step 4
+into the **Admin key** box and unlock. You do this once per browser.
+
+If you change `VITE_API_BASE_URL` later, redeploy the dashboard in Vercel
+(**Deployments** > **...** > **Redeploy**), because Vite bakes it into the
+files at build time.
 
 ## Step 6. Point the Meta webhook at the new backend
 
 1. Go to https://developers.facebook.com > **My Apps** > your app >
    **WhatsApp** > **Configuration**.
 2. Under **Webhook**, click **Edit**.
-3. **Callback URL:** `https://enock-whatsapp-ai-backend.onrender.com/api/whatsapp/webhook`
-4. **Verify token:** the same value as `WHATSAPP_VERIFY_TOKEN` on Render.
-5. Click **Verify and save**. Meta calls the backend once; if it says it
-   couldn't verify, check the token matches exactly and that step 5 passed.
+3. **Callback URL:** `https://enock-whatsapp-ai.fly.dev/api/whatsapp/webhook`
+4. **Verify token:** the same value as the `WHATSAPP_VERIFY_TOKEN` secret.
+5. Click **Verify and save**. If Meta can't verify, check the token matches
+   exactly and that the health check in step 4 passed.
 6. Under **Webhook fields**, make sure **messages** is still subscribed.
 
 From now on your laptop's uvicorn no longer receives messages, so you can stop
 starting it every day.
 
-## Step 7. Keep the backend awake with UptimeRobot
-
-1. Sign up at https://uptimerobot.com (free plan).
-2. **New monitor** > type **HTTP(s)**.
-3. **URL:** `https://enock-whatsapp-ai-backend.onrender.com/api/keepalive`
-4. **Interval:** 5 minutes. Save.
-
-UptimeRobot also emails you if the backend goes down.
-
-## Step 8. Test end to end
+## Step 7. Test end to end
 
 1. From another phone, send your WhatsApp number a message the assistant
    knows about.
-2. In Render, open the backend > **Logs**. You should see the
+2. Run `fly logs` in the `backend` folder. You should see the
    `POST /api/whatsapp/webhook` request and the reply being sent.
 3. In the dashboard, check the message shows up (contacts, drafts or
    escalations, depending on your reply mode).
+
+## Step 8 (optional). Stop Supabase pausing in quiet weeks
+
+Supabase's free plan pauses a project after about a week with little database
+activity. If the bot might go a week without messages, add a free
+[UptimeRobot](https://uptimerobot.com) **HTTP(s)** monitor for
+`https://enock-whatsapp-ai.fly.dev/api/keepalive` every 5 minutes. That
+endpoint makes one tiny database read and returns no data.
+
+## Updating later
+
+After you push new backend code to GitHub, deploy it with:
+
+```powershell
+cd backend
+fly deploy --ha=false
+```
+
+Vercel rebuilds the dashboard on its own whenever `main` changes.
 
 ---
 
 ## If something goes wrong
 
-- **Dashboard says "Backend offline":** the backend may still be waking or
-  building. Wait a minute and refresh. If it stays offline, check
-  `VITE_API_BASE_URL` and that you redeployed the dashboard after changing it.
+- **Dashboard says "Backend offline":** check `VITE_API_BASE_URL` in Vercel and
+  that you redeployed after changing it. `fly status` shows whether the
+  machine is running.
 - **Browser console shows a CORS error:** `ALLOWED_ORIGINS` must be the
-  dashboard URL exactly, starting with `https://` and with no slash at the end.
-- **"That key was not accepted":** paste `ADMIN_API_KEY` again from the
-  backend's Environment page, with no spaces.
+  dashboard address exactly, starting with `https://` and with no slash at
+  the end.
+- **"That key was not accepted":** set the key again with
+  `fly secrets set ADMIN_API_KEY="..."` and paste the same value.
 - **Meta webhook calls get 403 "Bad signature":** `WHATSAPP_APP_SECRET` is
   wrong. Copy it again from App settings > Basic.
 - **Replies stop after a day:** the access token from API Setup is temporary
   (about 24 hours). For an always-on bot, create a permanent token with a
-  System User in Meta Business Settings and put that in
-  `WHATSAPP_ACCESS_TOKEN`.
-- **Render shows "Ran out of memory":** the free 512 MB wasn't enough. Either
-  move the backend to Render's $7/month instance (Settings > Instance Type),
-  or look at trimming memory further.
-- **The backend fell asleep anyway:** check the UptimeRobot monitor is active
-  and pointing at `/api/keepalive`, and that no other free web service in
-  the workspace used up the 750 hours this month.
+  System User in Meta Business Settings and set it as `WHATSAPP_ACCESS_TOKEN`.
+- **`fly logs` shows "Out of memory" and the machine restarts:** give it 1 GB
+  with `fly scale memory 1024`. That costs more than the free $5 (Fly's
+  pricing lists 1 GB in Frankfurt at $7.73 a month), so expect a small bill.
+- **`fly status` shows two machines:** remove the extra one with
+  `fly scale count 1`, or the cost doubles.
