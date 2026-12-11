@@ -107,6 +107,21 @@ def describe_ignored(payload: dict) -> str:
     return f"event '{change.get('field', 'unknown')}' with no message"
 
 
+def _get_agent_settings() -> dict:
+    result = supabase.table("agent_settings").select("*").limit(1).execute()
+    return result.data[0] if result.data else {}
+
+
+def _get_contact_settings(contact_id: str) -> dict:
+    result = (
+        supabase.table("contact_settings")
+        .select("*")
+        .eq("contact_id", contact_id)
+        .execute()
+    )
+    return result.data[0] if result.data else {}
+
+
 def handle_incoming(payload: dict) -> dict:
     try:
         return _handle_incoming(payload)
