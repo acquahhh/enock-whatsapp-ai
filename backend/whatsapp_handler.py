@@ -18,6 +18,12 @@ from persistence import (
 from whatsapp_sender import send_text_message
 
 
+def _log(event: str, wa_id: str, detail: str = "") -> None:
+    """Print one short line that shows up in `fly logs` (number masked)."""
+    masked = f"...{wa_id[-4:]}" if wa_id else "unknown"
+    print(f"[whatsapp] {event} from {masked}" + (f": {detail}" if detail else ""), flush=True)
+
+
 def parse_incoming(payload: dict) -> dict | None:
     """
     Extract essential fields from Meta's nested webhook payload.
@@ -73,6 +79,8 @@ def handle_incoming(payload: dict) -> dict:
     if not parsed:
         return {"status": "ignored", "reason": "No handleable text message."}
 
+    _log("message received", parsed["wa_id"])
+
     # 1. Persist contact, conversation, inbound message.
     contact = get_or_create_contact(parsed["wa_id"], parsed["name"])
     conversation = get_or_create_conversation(contact["id"])
@@ -96,6 +104,7 @@ def handle_incoming(payload: dict) -> dict:
 
     # 3. Control gates.
     def skip(reason: str, action: str = "skipped"):
+        _log("no reply", parsed["wa_id"], reason)
         write_audit_log(
             action=action,
             decision_reason=reason,
@@ -133,6 +142,9 @@ def handle_incoming(payload: dict) -> dict:
             body=ESCALATION_ACKNOWLEDGEMENT,
         )
         send_result = send_text_message(parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT)
+        _log("escalated", parsed["wa_id"], decision["reason"])
+        if not send_result.get("sent"):
+            _log("send failed", parsed["wa_id"], send_result.get("reason", ""))
         write_audit_log(
             action="escalated",
             decision_reason=decision["reason"],
@@ -156,6 +168,7 @@ def handle_incoming(payload: dict) -> dict:
     reply_text = decision["reply_text"]
 
     if reply_mode == "draft":
+        _log("draft saved", parsed["wa_id"], "draft mode, waiting for approval")
         save_message(
             conversation_id=conversation["id"],
             contact_id=contact["id"],
@@ -188,6 +201,10 @@ def handle_incoming(payload: dict) -> dict:
         body=reply_text,
     )
     send_result = send_text_message(parsed["wa_id"], reply_text)
+    if send_result.get("sent"):
+        _log("replied", parsed["wa_id"])
+    else:
+        _log("send failed", parsed["wa_id"], send_result.get("reason", ""))
     write_audit_log(
         action="auto_replied",
         decision_reason=decision["reason"],
