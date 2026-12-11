@@ -4,7 +4,10 @@ FastAPI app: health, DB health, assistant test, WhatsApp webhook,
 and routers for knowledge, settings, contacts, drafts, escalations.
 """
 
-from fastapi import FastAPI, Request, Query, HTTPException, BackgroundTasks
+import json
+import os
+
+from fastapi import FastAPI, Request, Query, HTTPException, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
@@ -12,6 +15,7 @@ from pydantic import BaseModel
 from supabase_client import supabase
 from assistant import process_message
 from whatsapp_config import WHATSAPP_VERIFY_TOKEN
+from security import require_admin, whatsapp_signature_ok
 
 from knowledge_routes import router as knowledge_router
 from settings_routes import router as settings_router
@@ -21,28 +25,54 @@ from escalations_routes import router as escalations_router
 
 app = FastAPI(title="Enock WhatsApp AI Assistant API")
 
+# Which websites may call this API from a browser. Locally that is the Vite
+# dev server. When deployed, set ALLOWED_ORIGINS to the dashboard's URL
+# (several URLs can be separated by commas).
+ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174"
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(knowledge_router)
-app.include_router(settings_router)
-app.include_router(contacts_router)
-app.include_router(drafts_router)
-app.include_router(escalations_router)
+# Every dashboard route needs the admin key (see security.py).
+_admin_only = [Depends(require_admin)]
+app.include_router(knowledge_router, dependencies=_admin_only)
+app.include_router(settings_router, dependencies=_admin_only)
+app.include_router(contacts_router, dependencies=_admin_only)
+app.include_router(drafts_router, dependencies=_admin_only)
+app.include_router(escalations_router, dependencies=_admin_only)
 
 
-@app.get("/api/health")
+# Public on purpose: Render calls it to check the server is up.
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health_check():
     """Basic liveness check for the API itself."""
     return {"status": "ok", "service": "enock-whatsapp-ai-backend"}
 
 
-@app.get("/api/db-health")
+# Public on purpose: the uptime pinger calls this every few minutes. It keeps
+# the free server awake and makes one tiny database read, so Supabase's free
+# plan does not pause the project for inactivity. It returns no data.
+@app.api_route("/api/keepalive", methods=["GET", "HEAD"])
+def keepalive():
+    try:
+        supabase.table("agent_settings").select("id").limit(1).execute()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return {"status": "ok"}
+
+
+@app.get("/api/db-health", dependencies=_admin_only)
 def db_health_check():
     """Confirms the backend can reach Supabase."""
     try:
@@ -62,7 +92,7 @@ class TestMessageRequest(BaseModel):
     message: str
 
 
-@app.post("/api/assistant/test")
+@app.post("/api/assistant/test", dependencies=_admin_only)
 def assistant_test(payload: TestMessageRequest):
     """Run a single message through the assistant brain (local test only)."""
     return process_message(payload.message)
@@ -124,7 +154,13 @@ async def whatsapp_webhook_receive(request: Request,
     """
     from whatsapp_handler import handle_incoming
 
-    payload = await request.json()
+    raw_body = await request.body()
+    if not whatsapp_signature_ok(
+        raw_body, request.headers.get("X-Hub-Signature-256")
+    ):
+        raise HTTPException(status_code=403, detail="Bad signature")
+
+    payload = json.loads(raw_body)
 
     # Skip messages we've already seen (Meta re-deliveries).
     if _already_processed(payload):
