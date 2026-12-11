@@ -109,5 +109,121 @@ class SendAddressingTests(unittest.TestCase):
         self.assertNotIn("to", body)
 
 
+class FakeQuery:
+    """Stands in for a Supabase query: table().select().eq().limit().execute()."""
+
+    def __init__(self, db, table):
+        self.db, self.table = db, table
+
+    def select(self, *args, **kwargs):
+        return self
+
+    def eq(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+    def insert(self, row):
+        self.db.inserted.append((self.table, row))
+        return self
+
+    def execute(self):
+        return types.SimpleNamespace(data=self.db.rows.get(self.table, []))
+
+
+class FakeSupabase:
+    def __init__(self, rows):
+        self.rows, self.inserted = rows, []
+
+    def table(self, name):
+        return FakeQuery(self, name)
+
+
+class FakeResponse:
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"messages": [{"id": "wamid.REPLY"}]}
+
+
+class HandleIncomingEndToEndTests(unittest.TestCase):
+    """Runs the whole webhook path for a username sender, with only the
+    database, the AI and Meta's API faked."""
+
+    BSUID = "GH.1157763610762980"
+
+    def setUp(self):
+        sent.clear()
+        self.saved, self.audit = [], []
+        h = whatsapp_handler
+        self.originals = {name: getattr(h, name) for name in [
+            "supabase", "get_or_create_contact", "get_or_create_conversation",
+            "save_message", "write_audit_log", "process_message"]}
+        self.original_post = httpx_stub.post
+
+        h.get_or_create_contact = lambda wa_id, name: {"id": "contact-1", "wa_id": wa_id}
+        h.get_or_create_conversation = lambda contact_id: {"id": "conv-1"}
+
+        def save_message(**kwargs):
+            self.saved.append(kwargs)
+            return {"id": f"msg-{len(self.saved)}"}
+
+        h.save_message = save_message
+        h.write_audit_log = lambda **kwargs: self.audit.append(kwargs)
+        h.process_message = lambda text: {
+            "action": "reply", "reply_text": "yo, what's good?",
+            "reason": "casual chat", "matched_knowledge": []}
+
+        def ok_post(url, headers=None, json=None, timeout=None):
+            sent.append((url, json))
+            return FakeResponse()
+
+        httpx_stub.post = ok_post
+
+    def tearDown(self):
+        for name, value in self.originals.items():
+            setattr(whatsapp_handler, name, value)
+        httpx_stub.post = self.original_post
+
+    def payload(self):
+        return webhook(
+            {"from_user_id": self.BSUID, "id": "wamid.IN", "timestamp": "1",
+             "type": "text", "text": {"body": "hey bot"}},
+            {"profile": {"name": "youfoundme.e"}, "user_id": self.BSUID},
+        )
+
+    def use_settings(self, agent):
+        whatsapp_handler.supabase = FakeSupabase({"agent_settings": [agent], "contact_settings": []})
+
+    def test_automatic_mode_replies_to_username_sender(self):
+        self.use_settings({"reply_mode": "automatic", "is_paused": False})
+        result = whatsapp_handler.handle_incoming(self.payload())
+        self.assertEqual(result["status"], "auto_replied")
+        self.assertTrue(result["send_result"]["sent"])
+        url, body = sent[0]
+        self.assertEqual(url, "https://graph.example/999/messages")
+        self.assertEqual(body["recipient"], self.BSUID)
+        self.assertEqual(body["text"]["body"], "yo, what's good?")
+        self.assertEqual(self.audit[-1]["action"], "auto_replied")
+
+    def test_draft_mode_saves_draft_and_sends_nothing(self):
+        self.use_settings({"reply_mode": "draft"})
+        result = whatsapp_handler.handle_incoming(self.payload())
+        self.assertEqual(result["status"], "drafted")
+        self.assertEqual(sent, [])
+        self.assertEqual(self.saved[-1]["status"], "draft")
+
+    def test_escalation_sends_acknowledgement(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.process_message = lambda text: {
+            "action": "escalate", "reason": "needs a human", "matched_knowledge": []}
+        result = whatsapp_handler.handle_incoming(self.payload())
+        self.assertEqual(result["status"], "escalated")
+        self.assertEqual(sent[0][1]["recipient"], self.BSUID)
+        self.assertEqual(whatsapp_handler.supabase.inserted[0][0], "escalation_queue")
+
+
 if __name__ == "__main__":
     unittest.main()
