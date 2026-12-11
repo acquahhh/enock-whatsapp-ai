@@ -8,7 +8,7 @@
 app = "enock-whatsapp-ai"
 
 # Amsterdam: the cheapest European region.
-primary_region = "ams"
+primary_region = "fra"
 
 [build]
   dockerfile = "Dockerfile"
