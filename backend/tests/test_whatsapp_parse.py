@@ -178,19 +178,22 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.originals = {name: getattr(h, name) for name in [
             "supabase", "get_or_create_contact", "get_or_create_conversation",
             "get_recent_messages", "save_message", "write_audit_log",
-            "process_message", "REPLY_WAIT_SECONDS", "time"]}
+            "process_message", "REPLY_WAIT_SECONDS", "REPLY_GAP_SECONDS", "time"]}
         self.original_post = httpx_stub.post
 
         h.REPLY_WAIT_SECONDS = 0
+        h.REPLY_GAP_SECONDS = 0
         h.get_or_create_contact = lambda wa_id, name: {"id": "contact-1", "wa_id": wa_id}
         h.get_or_create_conversation = lambda contact_id: {"id": "conv-1"}
         h.save_message = self.save_message
         h.get_recent_messages = lambda conversation_id, limit=20: self.rows[-limit:]
         h.write_audit_log = lambda **kwargs: self.audit.append(kwargs)
 
-        def fake_brain(text, history=None):
-            self.model_calls.append((text, history))
-            return {"action": "reply", "reply_text": "nice, Kigali in December is a vibe",
+        def fake_brain(texts, history=None):
+            self.model_calls.append((texts, history))
+            reply = "nice, Kigali in December is a vibe"
+            return {"action": "reply", "reply_text": reply,
+                    "replies": [{"reply_to": len(texts), "text": reply}],
                     "reason": "casual chat", "matched_knowledge": []}
 
         h.process_message = fake_brain
@@ -249,7 +252,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         ]
         whatsapp_handler.handle_incoming(self.payload("any tips for them?", "wamid.NEW"))
         text, history = self.model_calls[0]
-        self.assertEqual(text, "any tips for them?")
+        self.assertEqual(text, ["any tips for them?"])
         self.assertEqual(history, [
             {"role": "user", "content": "A friend is coming to Kigali"},
             {"role": "assistant", "content": "oh nice, who?"},
@@ -257,27 +260,37 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
             {"role": "assistant", "content": "got it"},
         ])
 
-    def test_burst_of_texts_gets_one_reply(self):
+    def test_burst_waits_then_tags_a_reply_to_each_text_that_needs_one(self):
         self.use_settings({"reply_mode": "automatic"})
         h = whatsapp_handler
         h.REPLY_WAIT_SECONDS = 8
 
         def sleep_while_another_text_arrives(seconds):
-            # While "Hey" waits, "You" comes in and is saved by its own run.
-            self.save_message(body="You", wa_message_id="wamid.2")
+            # While "Guy" waits, the next text comes in and is saved by its own run.
+            self.save_message(body="I'm on a call with my mum", wa_message_id="wamid.2")
 
         h.time = types.SimpleNamespace(sleep=sleep_while_another_text_arrives)
-        first = h.handle_incoming(self.payload("Hey", "wamid.1"))
+        first = h.handle_incoming(self.payload("Guy", "wamid.1"))
         self.assertEqual(first["status"], "batched")
         self.assertEqual(sent, [])
 
-        # "You" was overtaken by "How are you" too, so it stays quiet.
+        # The middle text was overtaken too, so only the newest text's run answers.
+        h.process_message = lambda texts, history=None: (
+            self.model_calls.append((texts, history)) or {
+                "action": "reply", "reply_text": "Okay\nAt night?",
+                "replies": [{"reply_to": 2, "text": "Okay"},
+                            {"reply_to": 3, "text": "At night?"}],
+                "reason": "casual chat", "matched_knowledge": []})
         h.time = types.SimpleNamespace(sleep=lambda seconds: None)
-        last = h.handle_incoming(self.payload("How are you", "wamid.3"))
+        last = h.handle_incoming(self.payload("7 pm Sawa", "wamid.3"))
         self.assertEqual(last["status"], "auto_replied")
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.3"})
-        self.assertEqual(self.model_calls[0][0], "Hey\nYou\nHow are you")
+        self.assertEqual(self.model_calls[0][0], ["Guy", "I'm on a call with my mum", "7 pm Sawa"])
+        # Two replies, each quoting the text it answers; "Guy" gets none.
+        self.assertEqual([(b["text"]["body"], b["context"]["message_id"]) for _, b in sent],
+                         [("Okay", "wamid.2"), ("At night?", "wamid.3")])
+        self.assertTrue(last["send_result"]["sent"])
+        self.assertEqual([r["body"] for r in self.rows if r["direction"] == "outbound"],
+                         ["Okay", "At night?"])
 
     def test_text_already_answered_gets_no_second_reply(self):
         self.use_settings({"reply_mode": "automatic"})
@@ -308,6 +321,25 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.assertEqual(sent[0][1]["recipient"], self.BSUID)
         self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.IN"})
         self.assertEqual(whatsapp_handler.supabase.inserted[0][0], "escalation_queue")
+
+
+class ParseRepliesTests(unittest.TestCase):
+    def test_json_in_a_code_fence(self):
+        raw = '```json\n{"replies": [{"reply_to": 3, "text": "At night?"}, {"reply_to": 2, "text": "Okay"}]}\n```'
+        self.assertEqual(assistant.parse_replies(raw, 3), [
+            {"reply_to": 2, "text": "Okay"}, {"reply_to": 3, "text": "At night?"}])
+
+    def test_plain_text_becomes_one_reply_to_the_newest_text(self):
+        self.assertEqual(assistant.parse_replies("haha nice", 2),
+                         [{"reply_to": 2, "text": "haha nice"}])
+
+    def test_out_of_range_numbers_are_kept_in_range(self):
+        raw = '{"replies": [{"reply_to": 9, "text": "late"}, {"reply_to": "x", "text": "odd"}]}'
+        self.assertEqual(assistant.parse_replies(raw, 2),
+                         [{"reply_to": 2, "text": "late\nodd"}])
+
+    def test_broken_json_sends_nothing(self):
+        self.assertEqual(assistant.parse_replies('{"replies": [{"reply_to": 1, "text": ', 1), [])
 
 
 class AssistantHistoryTests(unittest.TestCase):
@@ -342,7 +374,8 @@ class AssistantHistoryTests(unittest.TestCase):
         assistant._search_knowledge = lambda message: []
         assistant._get_disclosure_message = lambda: ""
         assistant.generate_reply = lambda system, message, history=None: (
-            calls.append((system, message, history)) or "sure")
+            calls.append((system, message, history))
+            or '{"replies": [{"reply_to": 1, "text": "near Kimihurura is nice"}]}')
         try:
             history = [{"role": "user", "content": "Ayomide lands on the 18th"},
                        {"role": "assistant", "content": "got it"}]
@@ -350,9 +383,9 @@ class AssistantHistoryTests(unittest.TestCase):
         finally:
             (assistant._search_knowledge, assistant._get_disclosure_message,
              assistant.generate_reply) = originals
-        self.assertEqual(result["reply_text"], "sure")
+        self.assertEqual(result["replies"], [{"reply_to": 1, "text": "near Kimihurura is nice"}])
         system, message, sent_history = calls[0]
-        self.assertEqual(message, "where should they stay?")
+        self.assertEqual(message, "[1] where should they stay?")
         self.assertEqual(sent_history, history)
         self.assertIn("AI assistant", system)
         self.assertNotIn("lemme check and get back", system)

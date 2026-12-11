@@ -28,6 +28,9 @@ from whatsapp_sender import send_text_message
 # so the bot answers the whole burst once instead of once per text.
 REPLY_WAIT_SECONDS = float(os.getenv("REPLY_WAIT_SECONDS", "8"))
 
+# Pause between replies when one burst gets several, so they arrive in order.
+REPLY_GAP_SECONDS = 0.7
+
 # How many recent messages of the chat the model sees.
 HISTORY_LIMIT = 20
 
@@ -182,7 +185,7 @@ def _handle_incoming(payload: dict) -> dict:
     )
 
     # 2. Wait briefly for more texts, then answer everything unanswered
-    #    at once. If a newer text arrived, its own run will answer.
+    #    together. If a newer text arrived, its own run will answer.
     if REPLY_WAIT_SECONDS > 0:
         time.sleep(REPLY_WAIT_SECONDS)
     recent = get_recent_messages(conversation["id"], HISTORY_LIMIT)
@@ -190,7 +193,8 @@ def _handle_incoming(payload: dict) -> dict:
     if not unanswered or unanswered[-1].get("wa_message_id") != parsed["wa_message_id"]:
         _log("waiting", parsed["wa_id"], "a newer text came in, answering them together")
         return {"status": "batched", "contact_id": contact["id"]}
-    incoming_text = "\n".join(m["body"] for m in unanswered if m.get("body"))
+    unanswered = [m for m in unanswered if m.get("body")]
+    incoming_texts = [m["body"] for m in unanswered]
     history = history_to_turns(earlier)
     reply_to = parsed["wa_message_id"]
 
@@ -224,7 +228,7 @@ def _handle_incoming(payload: dict) -> dict:
         return skip("Human takeover active for this contact.")
 
     # 5. Run the brain on the whole burst, with the earlier chat.
-    decision = process_message(incoming_text, history)
+    decision = process_message(incoming_texts, history)
 
     # 6. Escalation path.
     if decision["action"] == "escalate":
@@ -296,21 +300,35 @@ def _handle_incoming(payload: dict) -> dict:
             "contact_id": contact["id"],
         }
 
-    # automatic
-    outbound = save_message(
-        conversation_id=conversation["id"],
-        contact_id=contact["id"],
-        direction="outbound",
-        sender="ai",
-        body=reply_text,
-    )
-    send_result = send_text_message(
-        parsed["wa_id"], reply_text, parsed["phone_number_id"], reply_to=reply_to
-    )
-    if send_result.get("sent"):
-        _log("replied", parsed["wa_id"])
-    else:
-        _log("send failed", parsed["wa_id"], send_result.get("reason", ""))
+    # automatic: send each reply quoting the text it answers, in order.
+    replies = decision.get("replies") or [
+        {"reply_to": len(unanswered), "text": reply_text}
+    ]
+    send_results, outbound = [], None
+    for i, reply in enumerate(replies):
+        if i > 0 and REPLY_GAP_SECONDS > 0:
+            time.sleep(REPLY_GAP_SECONDS)  # keeps the replies in order
+        answered = unanswered[min(max(reply["reply_to"], 1), len(unanswered)) - 1]
+        outbound = save_message(
+            conversation_id=conversation["id"],
+            contact_id=contact["id"],
+            direction="outbound",
+            sender="ai",
+            body=reply["text"],
+        )
+        result = send_text_message(
+            parsed["wa_id"], reply["text"], parsed["phone_number_id"],
+            reply_to=answered.get("wa_message_id"),
+        )
+        send_results.append(result)
+        if result.get("sent"):
+            _log("replied", parsed["wa_id"])
+        else:
+            _log("send failed", parsed["wa_id"], result.get("reason", ""))
+    send_result = {
+        "sent": all(r.get("sent") for r in send_results),
+        "results": send_results,
+    }
     write_audit_log(
         action="auto_replied",
         decision_reason=decision["reason"],
@@ -324,6 +342,7 @@ def _handle_incoming(payload: dict) -> dict:
     return {
         "status": "auto_replied",
         "reply_text": reply_text,
+        "replies": replies,
         "would_send": True,
         "send_result": send_result,
         "outbound_id": outbound["id"],

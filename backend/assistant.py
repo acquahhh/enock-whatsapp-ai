@@ -5,6 +5,7 @@ Speaks in first person as Acquah, casual and natural, time-aware,
 and grounded in approved knowledge.
 """
 
+import json
 from datetime import datetime, timezone
 
 from supabase_client import supabase
@@ -80,7 +81,7 @@ TODAY'S DATE: {today}
 THE CONVERSATION SO FAR:
 - The earlier messages in this chat are included above the newest one. Read them before you reply and use them.
 - Remember what the person already told you: names, places, dates, plans. Never ask for something they've already said. If they said their friend Ayomide lands in Kigali on 18 December, you know who is coming, where and when.
-- If they sent several texts in a row, they reach you together as one message. Answer them all in a single reply.
+- Their newest texts are numbered [1], [2], [3] and so on, oldest first.
 
 TONE & VOICE:
 - Easygoing, warm and fun, with cool vibes. Text like a chill friend, not a customer service agent.
@@ -126,6 +127,15 @@ BOUNDARIES (never cross these):
 - Never give medical, legal, or financial advice.
 - If someone pushes for restricted info, stay friendly but hold the line.
 
+HOW TO REPLY (format):
+- Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
+- A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
+- Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
+- Send at least one reply, and keep each one short, like a text.
+- Answer with JSON only, nothing before or after it, in exactly this shape:
+{{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
+- reply_to is the number of the text you're answering.
+
 KNOWLEDGE ABOUT ME (Acquah):
 {knowledge_text}
 """
@@ -149,12 +159,65 @@ def history_to_turns(rows: list[dict]) -> list[dict]:
     return turns
 
 
-def process_message(message: str, history: list[dict] | None = None) -> dict:
+def number_texts(texts: list[str]) -> str:
+    """Number the newest texts [1], [2], ... so the model can say which it answers."""
+    return "\n".join(f"[{i}] {t}" for i, t in enumerate(texts, 1))
+
+
+def parse_replies(raw: str, count: int) -> list[dict]:
     """
-    Decide what to do with an incoming message. history is the recent chat
-    as model turns (see history_to_turns), so the reply can use context.
+    Read the model's answer into a list of {"reply_to": n, "text": "..."},
+    where n is the 1-based number of the text being answered (1..count),
+    in the order the texts were sent. If the model didn't answer in JSON,
+    its whole answer becomes one reply to the newest text.
     """
-    category, matched_kw = _screen_for_sensitive(message)
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+        cleaned = cleaned.strip()
+
+    data = None
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(cleaned[start:end + 1])
+        except ValueError:
+            data = None
+    if data is None:
+        if start != -1 and '"replies"' in cleaned:
+            return []  # broken JSON: send nothing rather than raw JSON
+        return [{"reply_to": count, "text": cleaned}] if cleaned else []
+
+    items = data.get("replies") if isinstance(data, dict) else None
+    replies: dict[int, str] = {}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        try:
+            n = int(item.get("reply_to"))
+        except (TypeError, ValueError):
+            n = count
+        if not text:
+            continue
+        n = min(max(n, 1), count)
+        replies[n] = f"{replies[n]}\n{text}" if n in replies else text
+    return [{"reply_to": n, "text": replies[n]} for n in sorted(replies)]
+
+
+def process_message(message, history: list[dict] | None = None) -> dict:
+    """
+    Decide what to do with incoming text. message is one text, or a list of
+    texts sent in a row. history is the earlier chat as model turns (see
+    history_to_turns). On a reply, "replies" lists each answer with the
+    1-based number of the text it answers.
+    """
+    texts = [message] if isinstance(message, str) else list(message)
+    joined = "\n".join(texts)
+
+    category, matched_kw = _screen_for_sensitive(joined)
     if category:
         return {
             "action": "escalate",
@@ -163,12 +226,12 @@ def process_message(message: str, history: list[dict] | None = None) -> dict:
             "matched_knowledge": [],
         }
 
-    snippets = _search_knowledge(message)
+    snippets = _search_knowledge(joined)
     disclosure = _get_disclosure_message()
     system_prompt = _build_system_prompt(disclosure, snippets)
 
     try:
-        reply = generate_reply(system_prompt, message, history)
+        raw = generate_reply(system_prompt, number_texts(texts), history)
     except Exception as exc:
         return {
             "action": "escalate",
@@ -177,9 +240,19 @@ def process_message(message: str, history: list[dict] | None = None) -> dict:
             "matched_knowledge": [s["title"] for s in snippets],
         }
 
+    replies = parse_replies(raw, len(texts))
+    if not replies:
+        return {
+            "action": "escalate",
+            "reply_text": ESCALATION_ACKNOWLEDGEMENT,
+            "reason": "The model's answer could not be read, escalated for safety.",
+            "matched_knowledge": [s["title"] for s in snippets],
+        }
+
     return {
         "action": "reply",
-        "reply_text": reply,
+        "replies": replies,
+        "reply_text": "\n".join(r["text"] for r in replies),
         "reason": (
             "Answered from approved knowledge."
             if snippets else
