@@ -20,7 +20,7 @@ to him for a personal response.
 | Database  | Supabase (later phase)                      |
 | AI        | Google Gemini API (later phase)             |
 | Messaging | Meta WhatsApp Cloud API (later phase)       |
-| Hosting   | Vercel (frontend) + free-tier host (backend)|
+| Hosting   | Vercel (frontend) + fly.io host (backend)|
 
 ---
 
