@@ -86,6 +86,22 @@ def save_message(
     return saved.data[0]
 
 
+def get_recent_messages(conversation_id: str, limit: int = 20) -> list[dict]:
+    """
+    Return the conversation's latest messages, oldest first, so the
+    assistant can see what was just said.
+    """
+    result = (
+        supabase.table("messages")
+        .select("direction, sender, body, status, wa_message_id, created_at")
+        .eq("conversation_id", conversation_id)
+        .order("created_at", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return list(reversed(result.data or []))
+
+
 def write_audit_log(
     action: str,               # auto_replied | drafted | escalated | skipped | blocked
     decision_reason: str,

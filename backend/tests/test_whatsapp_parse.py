@@ -1,7 +1,8 @@
 """
 Checks that incoming WhatsApp text messages are read correctly, including
 from people who use a WhatsApp username (Meta then leaves out the phone
-number), and that replies are addressed the right way.
+number), that replies are addressed and quoted the right way, that the
+model sees the recent chat, and that a burst of texts gets one reply.
 
 Run from the backend folder:  python -m unittest discover tests
 No database or API keys are needed: those modules are replaced with stubs.
@@ -14,13 +15,16 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Stub out modules that need a database, keys or network access.
-for name in ["supabase_client", "assistant", "persistence", "whatsapp_config", "httpx"]:
+# Stub out modules that need a database, keys, a model download or network
+# access. The real assistant module is used, on top of these stubs.
+for name in ["supabase_client", "embeddings", "openrouter_client", "persistence",
+             "whatsapp_config", "httpx"]:
     sys.modules[name] = types.ModuleType(name)
 sys.modules["supabase_client"].supabase = None
-sys.modules["assistant"].process_message = None
-sys.modules["assistant"].ESCALATION_ACKNOWLEDGEMENT = ""
-for fn in ["get_or_create_contact", "get_or_create_conversation", "save_message", "write_audit_log"]:
+sys.modules["embeddings"].embed_text = lambda text: [0.0] * 384
+sys.modules["openrouter_client"].generate_reply = None
+for fn in ["get_or_create_contact", "get_or_create_conversation", "get_recent_messages",
+           "save_message", "write_audit_log"]:
     setattr(sys.modules["persistence"], fn, None)
 config = sys.modules["whatsapp_config"]
 config.WHATSAPP_API_BASE = "https://graph.example"
@@ -39,6 +43,7 @@ def fake_post(url, headers=None, json=None, timeout=None):
 
 httpx_stub.post = fake_post
 
+import assistant  # noqa: E402
 import whatsapp_handler  # noqa: E402
 import whatsapp_sender  # noqa: E402
 
@@ -102,6 +107,15 @@ class SendAddressingTests(unittest.TestCase):
         self.assertEqual(body["to"], "250780522282")
         self.assertNotIn("recipient", body)
 
+    def test_reply_to_adds_quote_context(self):
+        whatsapp_sender.send_text_message("250780522282", "hi", "999", reply_to="wamid.Q")
+        _, body = sent[0]
+        self.assertEqual(body["context"], {"message_id": "wamid.Q"})
+
+    def test_no_quote_without_reply_to(self):
+        whatsapp_sender.send_text_message("250780522282", "hi", "999")
+        self.assertNotIn("context", sent[0][1])
+
     def test_user_id_goes_in_recipient(self):
         whatsapp_sender.send_text_message("RW.13491208655302741918", "hi", "999")
         _, body = sent[0]
@@ -122,6 +136,9 @@ class FakeQuery:
         return self
 
     def limit(self, *args, **kwargs):
+        return self
+
+    def order(self, *args, **kwargs):
         return self
 
     def insert(self, row):
@@ -156,25 +173,27 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
 
     def setUp(self):
         sent.clear()
-        self.saved, self.audit = [], []
+        self.rows, self.audit, self.model_calls = [], [], []
         h = whatsapp_handler
         self.originals = {name: getattr(h, name) for name in [
             "supabase", "get_or_create_contact", "get_or_create_conversation",
-            "save_message", "write_audit_log", "process_message"]}
+            "get_recent_messages", "save_message", "write_audit_log",
+            "process_message", "REPLY_WAIT_SECONDS", "time"]}
         self.original_post = httpx_stub.post
 
+        h.REPLY_WAIT_SECONDS = 0
         h.get_or_create_contact = lambda wa_id, name: {"id": "contact-1", "wa_id": wa_id}
         h.get_or_create_conversation = lambda contact_id: {"id": "conv-1"}
-
-        def save_message(**kwargs):
-            self.saved.append(kwargs)
-            return {"id": f"msg-{len(self.saved)}"}
-
-        h.save_message = save_message
+        h.save_message = self.save_message
+        h.get_recent_messages = lambda conversation_id, limit=20: self.rows[-limit:]
         h.write_audit_log = lambda **kwargs: self.audit.append(kwargs)
-        h.process_message = lambda text: {
-            "action": "reply", "reply_text": "yo, what's good?",
-            "reason": "casual chat", "matched_knowledge": []}
+
+        def fake_brain(text, history=None):
+            self.model_calls.append((text, history))
+            return {"action": "reply", "reply_text": "nice, Kigali in December is a vibe",
+                    "reason": "casual chat", "matched_knowledge": []}
+
+        h.process_message = fake_brain
 
         def ok_post(url, headers=None, json=None, timeout=None):
             sent.append((url, json))
@@ -187,10 +206,16 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
             setattr(whatsapp_handler, name, value)
         httpx_stub.post = self.original_post
 
-    def payload(self):
+    def save_message(self, direction="inbound", body="", wa_message_id=None,
+                     status="sent", **kwargs):
+        self.rows.append({"direction": direction, "body": body,
+                          "wa_message_id": wa_message_id, "status": status})
+        return {"id": f"msg-{len(self.rows)}"}
+
+    def payload(self, text="hey bot", msg_id="wamid.IN"):
         return webhook(
-            {"from_user_id": self.BSUID, "id": "wamid.IN", "timestamp": "1",
-             "type": "text", "text": {"body": "hey bot"}},
+            {"from_user_id": self.BSUID, "id": msg_id, "timestamp": "1",
+             "type": "text", "text": {"body": text}},
             {"profile": {"name": "youfoundme.e"}, "user_id": self.BSUID},
         )
 
@@ -205,24 +230,132 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         url, body = sent[0]
         self.assertEqual(url, "https://graph.example/999/messages")
         self.assertEqual(body["recipient"], self.BSUID)
-        self.assertEqual(body["text"]["body"], "yo, what's good?")
+        self.assertEqual(body["text"]["body"], "nice, Kigali in December is a vibe")
         self.assertEqual(self.audit[-1]["action"], "auto_replied")
+
+    def test_reply_quotes_the_message_it_answers(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.handle_incoming(self.payload("hey", "wamid.ONE"))
+        self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.ONE"})
+
+    def test_model_sees_the_earlier_chat(self):
+        self.use_settings({"reply_mode": "automatic"})
+        self.rows += [
+            {"direction": "inbound", "body": "A friend is coming to Kigali", "status": "sent"},
+            {"direction": "outbound", "body": "oh nice, who?", "status": "sent"},
+            {"direction": "inbound", "body": "Ayomide, on the 18th", "status": "sent"},
+            {"direction": "outbound", "body": "unsent draft", "status": "draft"},
+            {"direction": "outbound", "body": "got it", "status": "sent"},
+        ]
+        whatsapp_handler.handle_incoming(self.payload("any tips for them?", "wamid.NEW"))
+        text, history = self.model_calls[0]
+        self.assertEqual(text, "any tips for them?")
+        self.assertEqual(history, [
+            {"role": "user", "content": "A friend is coming to Kigali"},
+            {"role": "assistant", "content": "oh nice, who?"},
+            {"role": "user", "content": "Ayomide, on the 18th"},
+            {"role": "assistant", "content": "got it"},
+        ])
+
+    def test_burst_of_texts_gets_one_reply(self):
+        self.use_settings({"reply_mode": "automatic"})
+        h = whatsapp_handler
+        h.REPLY_WAIT_SECONDS = 8
+
+        def sleep_while_another_text_arrives(seconds):
+            # While "Hey" waits, "You" comes in and is saved by its own run.
+            self.save_message(body="You", wa_message_id="wamid.2")
+
+        h.time = types.SimpleNamespace(sleep=sleep_while_another_text_arrives)
+        first = h.handle_incoming(self.payload("Hey", "wamid.1"))
+        self.assertEqual(first["status"], "batched")
+        self.assertEqual(sent, [])
+
+        # "You" was overtaken by "How are you" too, so it stays quiet.
+        h.time = types.SimpleNamespace(sleep=lambda seconds: None)
+        last = h.handle_incoming(self.payload("How are you", "wamid.3"))
+        self.assertEqual(last["status"], "auto_replied")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.3"})
+        self.assertEqual(self.model_calls[0][0], "Hey\nYou\nHow are you")
+
+    def test_text_already_answered_gets_no_second_reply(self):
+        self.use_settings({"reply_mode": "automatic"})
+
+        def sleep_while_bot_answers(seconds):
+            self.rows.append({"direction": "outbound", "body": "already answered",
+                              "status": "sent"})
+
+        whatsapp_handler.REPLY_WAIT_SECONDS = 8
+        whatsapp_handler.time = types.SimpleNamespace(sleep=sleep_while_bot_answers)
+        result = whatsapp_handler.handle_incoming(self.payload())
+        self.assertEqual(result["status"], "batched")
+        self.assertEqual(sent, [])
 
     def test_draft_mode_saves_draft_and_sends_nothing(self):
         self.use_settings({"reply_mode": "draft"})
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "drafted")
         self.assertEqual(sent, [])
-        self.assertEqual(self.saved[-1]["status"], "draft")
+        self.assertEqual(self.rows[-1]["status"], "draft")
 
     def test_escalation_sends_acknowledgement(self):
         self.use_settings({"reply_mode": "automatic"})
-        whatsapp_handler.process_message = lambda text: {
+        whatsapp_handler.process_message = lambda text, history=None: {
             "action": "escalate", "reason": "needs a human", "matched_knowledge": []}
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "escalated")
         self.assertEqual(sent[0][1]["recipient"], self.BSUID)
+        self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.IN"})
         self.assertEqual(whatsapp_handler.supabase.inserted[0][0], "escalation_queue")
+
+
+class AssistantHistoryTests(unittest.TestCase):
+    def test_history_to_turns_skips_unsent_and_merges_runs(self):
+        rows = [
+            {"direction": "inbound", "body": "Hey", "status": "sent"},
+            {"direction": "inbound", "body": "You there?", "status": "sent"},
+            {"direction": "outbound", "body": "draft", "status": "draft"},
+            {"direction": "outbound", "body": "thrown away", "status": "discarded"},
+            {"direction": "outbound", "body": "yep, here", "status": "sent"},
+        ]
+        self.assertEqual(assistant.history_to_turns(rows), [
+            {"role": "user", "content": "Hey\nYou there?"},
+            {"role": "assistant", "content": "yep, here"},
+        ])
+
+    def test_split_unanswered(self):
+        rows = [
+            {"direction": "inbound", "body": "a"},
+            {"direction": "outbound", "body": "b"},
+            {"direction": "inbound", "body": "c"},
+            {"direction": "inbound", "body": "d"},
+        ]
+        earlier, unanswered = whatsapp_handler.split_unanswered(rows)
+        self.assertEqual([r["body"] for r in earlier], ["a", "b"])
+        self.assertEqual([r["body"] for r in unanswered], ["c", "d"])
+
+    def test_process_message_sends_history_to_the_model(self):
+        calls = []
+        originals = (assistant._search_knowledge, assistant._get_disclosure_message,
+                     assistant.generate_reply)
+        assistant._search_knowledge = lambda message: []
+        assistant._get_disclosure_message = lambda: ""
+        assistant.generate_reply = lambda system, message, history=None: (
+            calls.append((system, message, history)) or "sure")
+        try:
+            history = [{"role": "user", "content": "Ayomide lands on the 18th"},
+                       {"role": "assistant", "content": "got it"}]
+            result = assistant.process_message("where should they stay?", history)
+        finally:
+            (assistant._search_knowledge, assistant._get_disclosure_message,
+             assistant.generate_reply) = originals
+        self.assertEqual(result["reply_text"], "sure")
+        system, message, sent_history = calls[0]
+        self.assertEqual(message, "where should they stay?")
+        self.assertEqual(sent_history, history)
+        self.assertIn("AI assistant", system)
+        self.assertNotIn("lemme check and get back", system)
 
 
 if __name__ == "__main__":

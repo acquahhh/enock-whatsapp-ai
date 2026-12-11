@@ -7,17 +7,47 @@ everything to Supabase, sends replies via the Cloud API where
 appropriate, and writes audit logs.
 """
 
+import os
+import time
 import traceback
 
 from supabase_client import supabase
-from assistant import process_message, ESCALATION_ACKNOWLEDGEMENT
+from assistant import process_message, history_to_turns, ESCALATION_ACKNOWLEDGEMENT
 from persistence import (
     get_or_create_contact,
     get_or_create_conversation,
+    get_recent_messages,
     save_message,
     write_audit_log,
 )
 from whatsapp_sender import send_text_message
+
+
+# When someone sends several texts in a row, wait this many seconds after
+# each one. If another text arrives in that time, the newest one takes over,
+# so the bot answers the whole burst once instead of once per text.
+REPLY_WAIT_SECONDS = float(os.getenv("REPLY_WAIT_SECONDS", "8"))
+
+# How many recent messages of the chat the model sees.
+HISTORY_LIMIT = 20
+
+# At most this many unanswered texts are answered together.
+MAX_BURST = 10
+
+
+def split_unanswered(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """
+    Split recent messages (oldest first) into the earlier chat and the
+    texts that came in after the last reply, which still need an answer.
+    A draft counts as a reply, so a draft is not written twice.
+    """
+    cut = len(rows)
+    while cut > 0 and rows[cut - 1].get("direction") == "inbound":
+        cut -= 1
+    unanswered = rows[cut:]
+    if len(unanswered) > MAX_BURST:
+        cut = len(rows) - MAX_BURST
+    return rows[:cut], rows[cut:]
 
 
 def _log(event: str, wa_id: str, detail: str = "") -> None:
@@ -151,7 +181,20 @@ def _handle_incoming(payload: dict) -> dict:
         wa_message_id=parsed["wa_message_id"],
     )
 
-    # 2. Load controls.
+    # 2. Wait briefly for more texts, then answer everything unanswered
+    #    at once. If a newer text arrived, its own run will answer.
+    if REPLY_WAIT_SECONDS > 0:
+        time.sleep(REPLY_WAIT_SECONDS)
+    recent = get_recent_messages(conversation["id"], HISTORY_LIMIT)
+    earlier, unanswered = split_unanswered(recent)
+    if not unanswered or unanswered[-1].get("wa_message_id") != parsed["wa_message_id"]:
+        _log("waiting", parsed["wa_id"], "a newer text came in, answering them together")
+        return {"status": "batched", "contact_id": contact["id"]}
+    incoming_text = "\n".join(m["body"] for m in unanswered if m.get("body"))
+    history = history_to_turns(earlier)
+    reply_to = parsed["wa_message_id"]
+
+    # 3. Load controls.
     agent = _get_agent_settings()
     contact_settings = _get_contact_settings(contact["id"])
 
@@ -160,7 +203,7 @@ def _handle_incoming(payload: dict) -> dict:
     excluded = contact_settings.get("excluded_from_auto", False)
     human_takeover = contact_settings.get("human_takeover", False)
 
-    # 3. Control gates.
+    # 4. Control gates.
     def skip(reason: str, action: str = "skipped"):
         _log("no reply", parsed["wa_id"], reason)
         write_audit_log(
@@ -180,10 +223,10 @@ def _handle_incoming(payload: dict) -> dict:
     if human_takeover:
         return skip("Human takeover active for this contact.")
 
-    # 4. Run the brain.
-    decision = process_message(parsed["text"])
+    # 5. Run the brain on the whole burst, with the earlier chat.
+    decision = process_message(incoming_text, history)
 
-    # 5. Escalation path.
+    # 6. Escalation path.
     if decision["action"] == "escalate":
         supabase.table("escalation_queue").insert({
             "message_id": inbound["id"],
@@ -200,7 +243,8 @@ def _handle_incoming(payload: dict) -> dict:
             body=ESCALATION_ACKNOWLEDGEMENT,
         )
         send_result = send_text_message(
-            parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT, parsed["phone_number_id"]
+            parsed["wa_id"], ESCALATION_ACKNOWLEDGEMENT, parsed["phone_number_id"],
+            reply_to=reply_to,
         )
         _log("escalated", parsed["wa_id"], decision["reason"])
         if not send_result.get("sent"):
@@ -224,7 +268,7 @@ def _handle_incoming(payload: dict) -> dict:
             "contact_id": contact["id"],
         }
 
-    # 6. Reply path.
+    # 7. Reply path.
     reply_text = decision["reply_text"]
 
     if reply_mode == "draft":
@@ -261,7 +305,7 @@ def _handle_incoming(payload: dict) -> dict:
         body=reply_text,
     )
     send_result = send_text_message(
-        parsed["wa_id"], reply_text, parsed["phone_number_id"]
+        parsed["wa_id"], reply_text, parsed["phone_number_id"], reply_to=reply_to
     )
     if send_result.get("sent"):
         _log("replied", parsed["wa_id"])
