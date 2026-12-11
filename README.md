@@ -80,8 +80,8 @@ asks for the same value once.
 
 ### Deploying online
 
-See [docs/DEPLOY.md](docs/DEPLOY.md) for the free Render setup (backend,
-dashboard and a keep-awake pinger).
+See [docs/DEPLOY.md](docs/DEPLOY.md) for the setup: backend on Fly.io,
+dashboard on Vercel.
 
 ### Keys and secrets
 

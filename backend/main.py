@@ -53,16 +53,16 @@ app.include_router(drafts_router, dependencies=_admin_only)
 app.include_router(escalations_router, dependencies=_admin_only)
 
 
-# Public on purpose: Render calls it to check the server is up.
+# Public on purpose: the host calls it to check the server is up.
 @app.api_route("/api/health", methods=["GET", "HEAD"])
 def health_check():
     """Basic liveness check for the API itself."""
     return {"status": "ok", "service": "enock-whatsapp-ai-backend"}
 
 
-# Public on purpose: the uptime pinger calls this every few minutes. It keeps
-# the free server awake and makes one tiny database read, so Supabase's free
-# plan does not pause the project for inactivity. It returns no data.
+# Public on purpose: an uptime pinger can call this every few minutes. It
+# makes one tiny database read, so Supabase's free plan does not pause the
+# project during quiet weeks. It returns no data.
 @app.api_route("/api/keepalive", methods=["GET", "HEAD"])
 def keepalive():
     try:
