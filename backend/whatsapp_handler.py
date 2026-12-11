@@ -20,7 +20,9 @@ from persistence import (
     save_message,
     write_audit_log,
 )
-from whatsapp_sender import send_text_message
+from whatsapp_sender import send_text_message, send_sticker_message
+from media import download_media, transcribe_audio
+from stickers import save_sticker, list_stickers, media_id_for
 
 
 # When someone sends several texts in a row, wait this many seconds after
@@ -30,6 +32,10 @@ REPLY_WAIT_SECONDS = float(os.getenv("REPLY_WAIT_SECONDS", "8"))
 
 # Pause between replies when one burst gets several, so they arrive in order.
 REPLY_GAP_SECONDS = 0.7
+
+# The bot is offered a saved sticker only if none of its last this-many
+# messages in the chat was a sticker, so stickers stay occasional.
+STICKER_COOLDOWN = 10
 
 # How many recent messages of the chat the model sees.
 HISTORY_LIMIT = 20
@@ -53,6 +59,30 @@ def split_unanswered(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return rows[:cut], rows[cut:]
 
 
+def _voice_note_text(media: dict) -> str:
+    """Download and transcribe a voice note into the text saved for it."""
+    try:
+        data, mime = download_media(media["id"])
+        words = transcribe_audio(data, mime or media.get("mime_type", "audio/ogg"))
+    except Exception as exc:
+        print(f"[whatsapp] voice note could not be downloaded: {exc}", flush=True)
+        words = None
+    return f"[voice note] {words}" if words else "[voice note]"
+
+
+def _sticker_options(recent: list[dict]) -> dict[str, dict]:
+    """Saved stickers the bot may send now, by label (s1, s2...)."""
+    if any(m.get("direction") == "outbound" and m.get("body") == "[sticker]"
+           for m in recent[-STICKER_COOLDOWN:]):
+        return {}
+    try:
+        rows = list_stickers()
+    except Exception as exc:
+        print(f"[whatsapp] saved stickers unavailable: {exc}", flush=True)
+        return {}
+    return {f"s{i}": row for i, row in enumerate(rows, 1)}
+
+
 def _log(event: str, wa_id: str, detail: str = "") -> None:
     """Print one short line that shows up in `fly logs` (number masked)."""
     masked = f"...{wa_id[-4:]}" if wa_id else "unknown"
@@ -62,9 +92,11 @@ def _log(event: str, wa_id: str, detail: str = "") -> None:
 def parse_incoming(payload: dict) -> dict | None:
     """
     Extract essential fields from Meta's nested webhook payload.
-    Returns {wa_id, name, text, wa_message_id, phone_number_id} or None if
-    no text message. phone_number_id is the business number that received
-    the message, so the reply goes out from that same number.
+    Returns {wa_id, name, kind, text, media, wa_message_id, phone_number_id}
+    or None if it's not a text, sticker or voice note. kind is "text",
+    "sticker" or "audio"; media is the webhook's sticker or audio object.
+    phone_number_id is the business number that received the message, so
+    the reply goes out from that same number.
 
     wa_id is the sender's phone number when Meta includes it. Meta leaves
     the phone number out for people who use a WhatsApp username and haven't
@@ -80,7 +112,8 @@ def parse_incoming(payload: dict) -> dict | None:
             return None
 
         message = value["messages"][0]
-        if message.get("type") != "text":
+        kind = message.get("type")
+        if kind not in ("text", "sticker", "audio"):
             return None
 
         contact = (value.get("contacts") or [{}])[0]
@@ -91,10 +124,11 @@ def parse_incoming(payload: dict) -> dict | None:
             or contact.get("user_id")
         )
         if not wa_id:
-            print("[whatsapp] ignored: text message with no sender ID", flush=True)
+            print("[whatsapp] ignored: message with no sender ID", flush=True)
             return None
 
-        text = message["text"]["body"]
+        media = message[kind] if kind != "text" else None
+        text = message["text"]["body"] if kind == "text" else ""
         wa_message_id = message["id"]
         phone_number_id = value.get("metadata", {}).get("phone_number_id")
         name = contact.get("profile", {}).get("name")
@@ -102,7 +136,9 @@ def parse_incoming(payload: dict) -> dict | None:
         return {
             "wa_id": wa_id,
             "name": name,
+            "kind": kind,
             "text": text,
+            "media": media,
             "wa_message_id": wa_message_id,
             "phone_number_id": phone_number_id,
         }
@@ -135,7 +171,7 @@ def describe_ignored(payload: dict) -> str:
         return line
 
     if value.get("messages"):
-        return f"message of type '{value['messages'][0].get('type')}' (only text is handled)"
+        return f"message of type '{value['messages'][0].get('type')}' (only text, stickers and voice notes are handled)"
 
     return f"event '{change.get('field', 'unknown')}' with no message"
 
@@ -172,15 +208,27 @@ def _handle_incoming(payload: dict) -> dict:
 
     _log("message received", parsed["wa_id"])
 
-    # 1. Persist contact, conversation, inbound message.
+    # 1. Persist contact, conversation, inbound message. A sticker is saved
+    #    as "[sticker]", a voice note as "[voice note] <what they said>".
     contact = get_or_create_contact(parsed["wa_id"], parsed["name"])
     conversation = get_or_create_conversation(contact["id"])
+    body = parsed["text"]
+    if parsed["kind"] == "audio":
+        body = _voice_note_text(parsed["media"])
+    elif parsed["kind"] == "sticker":
+        body = "[sticker]"
+        try:
+            before = get_recent_messages(conversation["id"], 3)
+            context = " / ".join(m["body"] for m in before if m.get("body"))
+            save_sticker(parsed["media"], context)
+        except Exception as exc:
+            print(f"[whatsapp] sticker not saved: {exc}", flush=True)
     inbound = save_message(
         conversation_id=conversation["id"],
         contact_id=contact["id"],
         direction="inbound",
         sender="contact",
-        body=parsed["text"],
+        body=body,
         wa_message_id=parsed["wa_message_id"],
     )
 
@@ -228,7 +276,12 @@ def _handle_incoming(payload: dict) -> dict:
         return skip("Human takeover active for this contact.")
 
     # 5. Run the brain on the whole burst, with the earlier chat.
-    decision = process_message(incoming_texts, history)
+    sticker_options = _sticker_options(recent)
+    decision = process_message(
+        incoming_texts, history,
+        stickers=[{"label": k, "context": v.get("context") or ""}
+                  for k, v in sticker_options.items()],
+    )
 
     # 6. Escalation path.
     if decision["action"] == "escalate":
@@ -301,9 +354,10 @@ def _handle_incoming(payload: dict) -> dict:
         }
 
     # automatic: send each reply quoting the text it answers, in order.
-    replies = decision.get("replies") or [
-        {"reply_to": len(unanswered), "text": reply_text}
-    ]
+    if "replies" in decision:
+        replies = decision["replies"]
+    else:
+        replies = [{"reply_to": len(unanswered), "text": reply_text}]
     send_results, outbound = [], None
     for i, reply in enumerate(replies):
         if i > 0 and REPLY_GAP_SECONDS > 0:
@@ -325,8 +379,29 @@ def _handle_incoming(payload: dict) -> dict:
             _log("replied", parsed["wa_id"])
         else:
             _log("send failed", parsed["wa_id"], result.get("reason", ""))
+    chosen = sticker_options.get(decision.get("sticker") or "")
+    if chosen:
+        try:
+            if send_results and REPLY_GAP_SECONDS > 0:
+                time.sleep(REPLY_GAP_SECONDS)
+            media_id = media_id_for(chosen["id"], parsed["phone_number_id"])
+            result = send_sticker_message(parsed["wa_id"], media_id, parsed["phone_number_id"])
+        except Exception as exc:
+            result = {"sent": False, "reason": f"sticker: {exc}"}
+        send_results.append(result)
+        if result.get("sent"):
+            outbound = save_message(
+                conversation_id=conversation["id"],
+                contact_id=contact["id"],
+                direction="outbound",
+                sender="ai",
+                body="[sticker]",
+            )
+            _log("sent a sticker", parsed["wa_id"])
+        else:
+            _log("sticker failed", parsed["wa_id"], result.get("reason", ""))
     send_result = {
-        "sent": all(r.get("sent") for r in send_results),
+        "sent": bool(send_results) and all(r.get("sent") for r in send_results),
         "results": send_results,
     }
     write_audit_log(
@@ -345,7 +420,7 @@ def _handle_incoming(payload: dict) -> dict:
         "replies": replies,
         "would_send": True,
         "send_result": send_result,
-        "outbound_id": outbound["id"],
+        "outbound_id": outbound["id"] if outbound else None,
         "reason": decision["reason"],
         "contact_id": contact["id"],
     }
