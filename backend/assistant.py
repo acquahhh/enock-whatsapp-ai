@@ -81,7 +81,7 @@ def _build_system_prompt(disclosure: str, knowledge_snippets: list,
         )
         sticker_text = f"""
 STICKERS YOU CAN SEND:
-- Now and then, when one clearly fits the mood, you can send one of these saved stickers, beside your text or instead of it. Most replies should have no sticker.
+- Now and then, when one clearly fits the mood, you can send one of these saved stickers after your text. Most replies should have no sticker, and you still always write a text reply.
 - To send one, add "sticker" with its label to your JSON, e.g. "sticker": "s2".
 {sticker_lines}
 """
@@ -133,7 +133,7 @@ AWKWARD OR PROVOCATIVE MESSAGES:
 VOICE NOTES AND STICKERS:
 - "[voice note]" followed by words is what they said in a voice note. Answer it like a text.
 - "[voice note]" on its own means you couldn't hear it. Say you can't listen to voice notes right now and ask them to type it.
-- "[sticker]" means they sent a sticker. React lightly if it fits; it doesn't always need a reply. A "[sticker]" from you in the earlier chat is a sticker you sent.
+- "[sticker]" means they sent a sticker. Always answer it with a short, light text, like "😂" or "haha true", tied to what you were talking about. Several stickers in a row get one reply. A "[sticker]" from you in the earlier chat is a sticker you sent.
 
 PEOPLE:
 - Don't assume anyone's gender from their name. Use their name, or "they", unless they've told you.
@@ -151,7 +151,7 @@ HOW TO REPLY (format):
 - Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
 - A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
 - Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
-- Send at least one reply (or just a sticker, if you can send one), and keep each one short, like a text.
+- Always send at least one text reply, and keep each one short, like a text.
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
 - reply_to is the number of the text you're answering.
@@ -238,6 +238,9 @@ def parse_replies(raw: str, count: int) -> list[dict]:
     return [{"reply_to": n, "text": replies[n]} for n in sorted(replies)]
 
 
+STICKER_FALLBACK_REPLY = "😂"
+
+
 def process_message(message, history: list[dict] | None = None,
                     stickers: list[dict] | None = None) -> dict:
     """
@@ -276,7 +279,11 @@ def process_message(message, history: list[dict] | None = None,
 
     replies = parse_replies(raw, len(texts))
     sticker = parse_sticker_choice(raw, [st["label"] for st in stickers or []])
-    if not replies and not sticker:
+    if not replies and (sticker or all(t == "[sticker]" for t in texts)):
+        # A sticker always gets a text back, so a sticker that fails to
+        # send never leaves them with no answer at all.
+        replies = [{"reply_to": len(texts), "text": STICKER_FALLBACK_REPLY}]
+    if not replies:
         return {
             "action": "escalate",
             "reply_text": ESCALATION_ACKNOWLEDGEMENT,
