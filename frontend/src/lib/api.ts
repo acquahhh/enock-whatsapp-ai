@@ -277,3 +277,60 @@ export async function resolveEscalation(
   });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
 }
+// ---- Conversation records ----
+
+export interface ConversationSummary {
+  contact_id: string;
+  wa_id: string;
+  display_name: string | null;
+  message_count: number;
+  last_message: string | null;
+  last_direction: "inbound" | "outbound" | null;
+  last_at: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  contact_id: string;
+  direction: "inbound" | "outbound";
+  sender: string;
+  body: string | null;
+  status: string;
+  created_at: string;
+  display_name?: string | null;
+  wa_id?: string | null;
+}
+
+export async function listConversations(): Promise<ConversationSummary[]> {
+  const res = await apiFetch(`${API_BASE_URL}/api/conversations`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function getConversationMessages(contactId: string): Promise<ChatMessage[]> {
+  const res = await apiFetch(`${API_BASE_URL}/api/conversations/${contactId}/messages`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function searchMessages(query: string): Promise<ChatMessage[]> {
+  const res = await apiFetch(
+    `${API_BASE_URL}/api/conversations/search?q=${encodeURIComponent(query)}`
+  );
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+// Downloads a CSV of every chat, or of one contact's chat. The file comes
+// through apiFetch so the admin key goes with it; a plain link couldn't.
+export async function downloadConversationsCsv(contactId?: string): Promise<void> {
+  const query = contactId ? `?contact_id=${encodeURIComponent(contactId)}` : "";
+  const res = await apiFetch(`${API_BASE_URL}/api/conversations/export.csv${query}`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = contactId ? `whatsapp-chat-${contactId.slice(0, 8)}.csv` : "whatsapp-chats.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+}

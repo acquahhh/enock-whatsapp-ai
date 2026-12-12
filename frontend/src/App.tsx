@@ -10,6 +10,7 @@ import AssistantTester from "./AssistantTester";
 import KnowledgeManager from "./KnowledgeManager";
 import ControlsPanel from "./ControlsPanel";
 import ContactsPanel from "./ContactsPanel";
+import ConversationsPanel from "./ConversationsPanel";
 import DraftsPanel from "./DraftsPanel";
 import EscalationPanel from "./EscalationPanel";
 
@@ -153,6 +154,9 @@ function App() {
           </div>
           <div className="mt-6">
             <ControlsPanel />
+          </div>
+          <div className="mt-6">
+            <ConversationsPanel />
           </div>
           <div className="mt-6">
             <ContactsPanel />
