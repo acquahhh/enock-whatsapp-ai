@@ -165,6 +165,7 @@ HOW TO REPLY (format):
 - Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
 - A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
 - Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
+- Every question gets an answer, and your last reply always answers their newest text. When a greeting comes with a question, like "Hi" then "How're you?", send one reply that greets and answers, tagged to the question: "hey 👋 I'm good, you?"
 - Always send at least one text reply, and keep each one short, like a text.
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
@@ -249,6 +250,10 @@ def parse_replies(raw: str, count: int) -> list[dict]:
             continue
         n = min(max(n, 1), count)
         replies[n] = f"{replies[n]}\n{text}" if n in replies else text
+    if replies and count not in replies:
+        # The newest text must never look ignored: the last reply quotes it.
+        last = max(replies)
+        replies[count] = replies.pop(last)
     return [{"reply_to": n, "text": replies[n]} for n in sorted(replies)]
 
 

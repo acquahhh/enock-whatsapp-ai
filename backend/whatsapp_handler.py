@@ -61,6 +61,32 @@ def split_unanswered(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return rows[:cut], rows[cut:]
 
 
+def arrived_while_replying(rows: list[dict], wa_message_id: str):
+    """
+    A text can arrive while the bot is still writing its answer to the texts
+    before it. That answer is then saved after the new text, so the new text
+    looks answered when it isn't. If the given text is the newest one from
+    them and only the bot's own replies come after it, return (earlier chat,
+    [that text]) so it still gets its own answer. Otherwise None.
+    """
+    index = next((i for i, r in enumerate(rows)
+                  if r.get("direction") == "inbound"
+                  and r.get("wa_message_id") == wa_message_id), None)
+    if index is None:
+        return None
+    after = rows[index + 1:]
+    if not after or any(r.get("direction") != "outbound" or r.get("sender", "ai") != "ai"
+                        for r in after):
+        return None
+    return rows[:index] + after, [rows[index]]
+
+
+def _newest_inbound_id(conversation_id: str) -> str | None:
+    rows = get_recent_messages(conversation_id, MAX_BURST)
+    inbound = [r for r in rows if r.get("direction") == "inbound"]
+    return inbound[-1].get("wa_message_id") if inbound else None
+
+
 def _voice_note_text(media: dict) -> str:
     """Download and transcribe a voice note into the text saved for it."""
     try:
@@ -297,8 +323,12 @@ def _handle_incoming(payload: dict) -> dict:
     recent = get_recent_messages(conversation["id"], HISTORY_LIMIT)
     earlier, unanswered = split_unanswered(recent)
     if not unanswered or unanswered[-1].get("wa_message_id") != parsed["wa_message_id"]:
-        _log("waiting", parsed["wa_id"], "a newer text came in, answering them together")
-        return {"status": "batched", "contact_id": contact["id"]}
+        late = arrived_while_replying(recent, parsed["wa_message_id"])
+        if late is None:
+            _log("waiting", parsed["wa_id"], "a newer text came in, answering them together")
+            return {"status": "batched", "contact_id": contact["id"]}
+        _log("late text", parsed["wa_id"], "came in while the last reply was being written")
+        earlier, unanswered = late
     unanswered = [m for m in unanswered if m.get("body")]
     incoming_texts = [m["body"] for m in unanswered]
     history = history_to_turns(earlier)
@@ -351,6 +381,12 @@ def _handle_incoming(payload: dict) -> dict:
          f"{decision['action']}, {len(decision.get('replies') or [])} text(s)"
          + (f", sticker {decision['sticker']}" if decision.get("sticker") else "")
          + f", {time.monotonic() - started:.1f}s")
+
+    # If they sent another text while the model was thinking, drop this
+    # answer: the newer text's own run answers the whole burst together.
+    if _newest_inbound_id(conversation["id"]) != parsed["wa_message_id"]:
+        _log("waiting", parsed["wa_id"], "a newer text came in while thinking, answering them together")
+        return {"status": "batched", "contact_id": contact["id"]}
 
     # 6. Escalation path.
     if decision["action"] == "escalate":
