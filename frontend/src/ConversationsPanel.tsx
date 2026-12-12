@@ -4,6 +4,8 @@ import {
   getConversationMessages,
   searchMessages,
   downloadConversationsCsv,
+  getContactMemory,
+  forgetContactMemory,
   type ConversationSummary,
   type ChatMessage,
 } from "./lib/api";
@@ -22,6 +24,7 @@ export default function ConversationsPanel() {
   const [filter, setFilter] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [memory, setMemory] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ChatMessage[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -37,10 +40,22 @@ export default function ConversationsPanel() {
   async function open(contactId: string) {
     setOpenId(contactId);
     setMessages([]);
+    setMemory("");
     try {
       setMessages(await getConversationMessages(contactId));
     } catch {
       setError("Could not load that chat.");
+    }
+    getContactMemory(contactId).then(setMemory).catch(() => setMemory(""));
+  }
+
+  async function forget(contactId: string) {
+    if (!confirm("Forget what the bot remembers about this person? Their messages stay.")) return;
+    try {
+      await forgetContactMemory(contactId);
+      setMemory("");
+    } catch {
+      setError("Could not forget that.");
     }
   }
 
@@ -190,6 +205,21 @@ export default function ConversationsPanel() {
                     Download this chat (CSV)
                   </button>
                 </div>
+                {memory && (
+                  <div className="mb-3 rounded-lg border border-slate-700 bg-slate-800 p-3">
+                    <div className="mb-1 flex items-center justify-between">
+                      <p className="text-xs font-medium text-slate-400">What the bot remembers</p>
+                      <button
+                        type="button"
+                        onClick={() => forget(openPerson.contact_id)}
+                        className="text-xs text-red-300 hover:underline"
+                      >
+                        Forget
+                      </button>
+                    </div>
+                    <p className="whitespace-pre-wrap text-sm text-slate-200">{memory}</p>
+                  </div>
+                )}
                 <div className="max-h-[32rem] space-y-2 overflow-y-auto">
                   {messages.map((m) => (
                     <div

@@ -24,6 +24,7 @@ from persistence import (
 from whatsapp_sender import send_text_message, send_sticker_message
 from media import download_media, transcribe_audio
 from stickers import save_sticker, list_stickers, media_id_for
+from learning import get_memory, maybe_learn
 
 
 # When someone sends several texts in a row, wait this many seconds after
@@ -220,11 +221,38 @@ def _get_contact_settings(contact_id: str) -> dict:
 
 def handle_incoming(payload: dict) -> dict:
     try:
-        return _handle_incoming(payload)
+        result = _handle_incoming(payload)
     except Exception as exc:  # background task: make the failure visible
         print(f"[whatsapp] error while handling webhook: {exc!r}", flush=True)
         traceback.print_exc()
         raise
+    _learn_after(result)
+    return result
+
+
+def _memory_for(contact_id: str) -> str:
+    """The bot's notes about this one person, or "" if there are none yet
+    (or the learning tables haven't been made in Supabase)."""
+    try:
+        return get_memory(contact_id)
+    except Exception as exc:
+        print(f"[whatsapp] memory not read: {exc!r}", flush=True)
+        return ""
+
+
+def _learn_after(result: dict) -> None:
+    """After the bot answered, update what it remembers about that person.
+    Never lets a learning problem affect the reply, which has already gone."""
+    if result.get("status") not in ("auto_replied", "drafted", "escalated"):
+        return
+    if not result.get("contact_id"):
+        return
+    try:
+        outcome = maybe_learn(result["contact_id"])
+        if outcome != "not yet":
+            print(f"[whatsapp] learning: {outcome}", flush=True)
+    except Exception as exc:
+        print(f"[whatsapp] learning failed: {exc!r}", flush=True)
 
 
 def _handle_incoming(payload: dict) -> dict:
@@ -316,6 +344,7 @@ def _handle_incoming(payload: dict) -> dict:
         incoming_texts, history,
         stickers=[{"label": k, "context": v.get("context") or ""}
                   for k, v in sticker_options.items()],
+        memory=_memory_for(contact["id"]),
     )
 
     _log("decided", parsed["wa_id"],
