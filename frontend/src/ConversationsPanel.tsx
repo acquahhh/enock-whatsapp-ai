@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   listConversations,
   getConversationMessages,
@@ -14,6 +14,25 @@ function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "";
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Wraps every match of q in a highlight, ignoring upper and lower case.
+function highlight(text: string, q: string): ReactNode {
+  if (!q) return text;
+  const parts = text.split(new RegExp(`(${escapeRegExp(q)})`, "gi"));
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <mark key={i} className="rounded bg-amber-300 px-0.5 text-slate-900">
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
 function who(m: ChatMessage): string {
   if (m.direction === "inbound") return "Them";
   return m.sender === "human" ? "You" : "AI";
@@ -25,6 +44,10 @@ export default function ConversationsPanel() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [memory, setMemory] = useState("");
+  const [inChat, setInChat] = useState("");
+  const [hit, setHit] = useState(0);
+  const [allChats, setAllChats] = useState(false);
+  const bubbles = useRef<Record<string, HTMLDivElement | null>>({});
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ChatMessage[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -37,12 +60,22 @@ export default function ConversationsPanel() {
       .finally(() => setLoading(false));
   }, []);
 
-  async function open(contactId: string) {
+  // words: start the in-chat search with these, e.g. from an all-chats result.
+  async function open(contactId: string, words = "", messageId = "") {
     setOpenId(contactId);
     setMessages([]);
     setMemory("");
+    setInChat(words);
+    setHit(0);
     try {
-      setMessages(await getConversationMessages(contactId));
+      const chat = await getConversationMessages(contactId);
+      setMessages(chat);
+      if (messageId && words) {
+        // Start on the message that was clicked in the all-chats results.
+        const w = words.toLowerCase();
+        const ids = chat.filter((m) => (m.body ?? "").toLowerCase().includes(w)).map((m) => m.id);
+        setHit(Math.max(ids.indexOf(messageId), 0));
+      }
     } catch {
       setError("Could not load that chat.");
     }
@@ -78,9 +111,30 @@ export default function ConversationsPanel() {
   }
 
   const shown = people.filter((p) =>
-    `${p.display_name ?? ""} ${p.wa_id}`.toLowerCase().includes(filter.toLowerCase())
+    `${p.display_name ?? ""} ${p.wa_id}`.toLowerCase().includes(filter.trim().toLowerCase())
   );
   const openPerson = people.find((p) => p.contact_id === openId);
+
+  // Messages in the open chat that contain the in-chat search words.
+  const needle = inChat.trim().toLowerCase();
+  const matches = needle
+    ? messages.filter((m) => (m.body ?? "").toLowerCase().includes(needle)).map((m) => m.id)
+    : [];
+  const current = matches.length ? matches[Math.min(hit, matches.length - 1)] : null;
+
+  useEffect(() => {
+    if (current) bubbles.current[current]?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [current]);
+
+  function step(by: number) {
+    if (!matches.length) return;
+    setHit((h) => (Math.min(h, matches.length - 1) + by + matches.length) % matches.length);
+  }
+
+  function findPerson(event: FormEvent) {
+    event.preventDefault();
+    if (shown.length) open(shown[0].contact_id);
+  }
 
   return (
     <div className="max-w-5xl rounded-xl border border-slate-800 bg-slate-800/50 p-5">
@@ -102,50 +156,80 @@ export default function ConversationsPanel() {
 
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
 
-      <form onSubmit={search} className="mb-4 flex gap-2">
+      <form onSubmit={findPerson} className="mb-2 flex gap-2">
         <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search every message…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Search by name or number…"
           className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
         />
         <button
           type="submit"
-          disabled={query.trim().length < 2}
+          disabled={!shown.length}
           className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium disabled:opacity-50"
         >
-          Search
+          Open chat
         </button>
-        {results && (
-          <button
-            type="button"
-            onClick={() => setResults(null)}
-            className="text-sm text-slate-400 underline"
-          >
-            Clear
-          </button>
-        )}
       </form>
+      <button
+        type="button"
+        onClick={() => {
+          setAllChats(!allChats);
+          setResults(null);
+        }}
+        className="mb-4 text-xs text-slate-400 underline"
+      >
+        {allChats ? "Hide search across all chats" : "Search words across all chats instead"}
+      </button>
 
-      {results && (
-        <div className="mb-4 space-y-2">
-          <p className="text-xs text-slate-500">
-            {results.length} message{results.length === 1 ? "" : "s"} found
-          </p>
-          {results.map((m) => (
+      {allChats && (
+        <>
+          <form onSubmit={search} className="mb-4 flex gap-2">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Words to find in every chat…"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+            />
             <button
-              type="button"
-              key={m.id}
-              onClick={() => open(m.contact_id)}
-              className="block w-full rounded-lg border border-slate-800 bg-slate-900 p-3 text-left hover:border-slate-600"
+              type="submit"
+              disabled={query.trim().length < 2}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium disabled:opacity-50"
             >
-              <p className="text-xs text-slate-500">
-                {m.display_name || m.wa_id || "Unknown"} · {who(m)} · {when(m.created_at)}
-              </p>
-              <p className="text-sm text-slate-200">{m.body}</p>
+              Search
             </button>
-          ))}
-        </div>
+            {results && (
+              <button
+                type="button"
+                onClick={() => setResults(null)}
+                className="text-sm text-slate-400 underline"
+              >
+                Clear
+              </button>
+            )}
+          </form>
+
+          {results && (
+            <div className="mb-4 space-y-2">
+              <p className="text-xs text-slate-500">
+                {results.length} message{results.length === 1 ? "" : "s"} found
+              </p>
+              {results.map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  onClick={() => open(m.contact_id, query.trim(), m.id)}
+                  className="block w-full rounded-lg border border-slate-800 bg-slate-900 p-3 text-left hover:border-slate-600"
+                >
+                  <p className="text-xs text-slate-500">
+                    {m.display_name || m.wa_id || "Unknown"} · {who(m)} · {when(m.created_at)}
+                  </p>
+                  <p className="text-sm text-slate-200">{m.body}</p>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {loading ? (
@@ -153,15 +237,11 @@ export default function ConversationsPanel() {
       ) : (
         <div className="grid gap-4 md:grid-cols-[18rem_1fr]">
           <div>
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter by name or number"
-              className="mb-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
-            />
             <div className="max-h-[32rem] space-y-1 overflow-y-auto">
               {shown.length === 0 && (
-                <p className="text-sm text-slate-500">No conversations yet.</p>
+                <p className="text-sm text-slate-500">
+                  {people.length ? "Nobody matches that name or number." : "No conversations yet."}
+                </p>
               )}
               {shown.map((p) => (
                 <button
@@ -220,10 +300,53 @@ export default function ConversationsPanel() {
                     <p className="whitespace-pre-wrap text-sm text-slate-200">{memory}</p>
                   </div>
                 )}
+                <div className="mb-3 flex items-center gap-2">
+                  <input
+                    value={inChat}
+                    onChange={(e) => {
+                      setInChat(e.target.value);
+                      setHit(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        step(e.shiftKey ? -1 : 1);
+                      }
+                    }}
+                    placeholder="Search in this chat…"
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm"
+                  />
+                  {needle && (
+                    <span className="whitespace-nowrap text-xs text-slate-400">
+                      {matches.length ? `${Math.min(hit, matches.length - 1) + 1} of ${matches.length}` : "No matches"}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => step(-1)}
+                    disabled={matches.length < 2}
+                    className="rounded-lg border border-slate-700 px-2 py-1 text-xs disabled:opacity-40"
+                    aria-label="Previous match"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => step(1)}
+                    disabled={matches.length < 2}
+                    className="rounded-lg border border-slate-700 px-2 py-1 text-xs disabled:opacity-40"
+                    aria-label="Next match"
+                  >
+                    ↓
+                  </button>
+                </div>
                 <div className="max-h-[32rem] space-y-2 overflow-y-auto">
                   {messages.map((m) => (
                     <div
                       key={m.id}
+                      ref={(el) => {
+                        bubbles.current[m.id] = el;
+                      }}
                       className={`flex ${m.direction === "outbound" ? "justify-end" : "justify-start"}`}
                     >
                       <div
@@ -231,9 +354,11 @@ export default function ConversationsPanel() {
                           m.direction === "outbound"
                             ? "bg-emerald-800 text-emerald-50"
                             : "bg-slate-700 text-slate-100"
-                        } ${m.status !== "sent" ? "opacity-60" : ""}`}
+                        } ${m.status !== "sent" ? "opacity-60" : ""} ${
+                          m.id === current ? "ring-2 ring-amber-300" : ""
+                        }`}
                       >
-                        <p className="whitespace-pre-wrap">{m.body}</p>
+                        <p className="whitespace-pre-wrap">{highlight(m.body ?? "", inChat.trim())}</p>
                         <p className="mt-1 text-[10px] opacity-70">
                           {who(m)} · {when(m.created_at)}
                           {m.status !== "sent" ? ` · ${m.status}` : ""}
