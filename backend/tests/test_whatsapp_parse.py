@@ -443,6 +443,9 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.use_settings({"reply_mode": "automatic"})
 
         def sleep_while_bot_answers(seconds):
+            # A newer text came in and its run answered both.
+            self.rows.append({"direction": "inbound", "body": "newer", "wa_message_id": "wamid.NEWER",
+                              "status": "sent"})
             self.rows.append({"direction": "outbound", "body": "already answered",
                               "status": "sent"})
 
@@ -451,6 +454,54 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "batched")
         self.assertEqual(sent, [])
+
+    def test_text_sent_while_the_last_reply_was_written_still_gets_answered(self):
+        # "Hi" was answered with "hey", but "How're you?" came in while that
+        # answer was being written, so it was saved before "hey".
+        self.use_settings({"reply_mode": "automatic"})
+        self.rows += [
+            {"direction": "inbound", "sender": "contact", "body": "Hi",
+             "wa_message_id": "wamid.HI", "status": "sent"},
+        ]
+        whatsapp_handler.REPLY_WAIT_SECONDS = 8
+
+        def sleep_while_old_reply_lands(seconds):
+            self.rows.append({"direction": "outbound", "sender": "ai", "body": "hey 👋",
+                              "wa_message_id": None, "status": "sent"})
+
+        whatsapp_handler.time = types.SimpleNamespace(sleep=sleep_while_old_reply_lands, monotonic=lambda: 0.0)
+        result = whatsapp_handler.handle_incoming(self.payload("How're you?", "wamid.HRU"))
+        self.assertEqual(result["status"], "auto_replied")
+        texts, history = self.model_calls[-1]
+        self.assertEqual(texts, ["How're you?"])
+        self.assertEqual([t["content"] for t in history][-2:], ["Hi", "hey 👋"])
+        self.assertEqual(sent[-1][1]["context"]["message_id"], "wamid.HRU")
+
+    def test_answer_is_dropped_when_a_newer_text_came_in_while_thinking(self):
+        self.use_settings({"reply_mode": "automatic"})
+        h = whatsapp_handler
+
+        def brain_while_they_type(texts, history=None, stickers=None, **_):
+            self.model_calls.append((texts, history))
+            if len(self.model_calls) == 1:
+                self.save_message(direction="inbound", body="How're you?", wa_message_id="wamid.HRU")
+            reply = "hey 👋 I'm good, you?"
+            return {"action": "reply", "reply_text": reply,
+                    "replies": [{"reply_to": len(texts), "text": reply}],
+                    "reason": "casual chat", "matched_knowledge": []}
+
+        h.process_message = brain_while_they_type
+        first = h.handle_incoming(self.payload("Hi", "wamid.HI"))
+        self.assertEqual(first["status"], "batched")
+        self.assertEqual(sent, [])
+
+        # The newer text's own run answers both, quoting the newest.
+        self.rows.pop()  # its webhook saves it again below
+        second = h.handle_incoming(self.payload("How're you?", "wamid.HRU"))
+        self.assertEqual(second["status"], "auto_replied")
+        self.assertEqual(self.model_calls[-1][0], ["Hi", "How're you?"])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][1]["context"]["message_id"], "wamid.HRU")
 
     def test_draft_mode_saves_draft_and_sends_nothing(self):
         self.use_settings({"reply_mode": "draft"})
@@ -484,6 +535,13 @@ class ParseRepliesTests(unittest.TestCase):
         raw = '{"replies": [{"reply_to": 9, "text": "late"}, {"reply_to": "x", "text": "odd"}]}'
         self.assertEqual(assistant.parse_replies(raw, 2),
                          [{"reply_to": 2, "text": "late\nodd"}])
+
+    def test_newest_text_is_always_quoted(self):
+        raw = '{"replies": [{"reply_to": 1, "text": "hey 👋"}]}'
+        self.assertEqual(assistant.parse_replies(raw, 2), [{"reply_to": 2, "text": "hey 👋"}])
+
+    def test_prompt_says_a_question_after_a_greeting_gets_answered(self):
+        self.assertIn("How're you?", assistant._build_system_prompt("", []))
 
     def test_broken_json_sends_nothing(self):
         self.assertEqual(assistant.parse_replies('{"replies": [{"reply_to": 1, "text": ', 1), [])
