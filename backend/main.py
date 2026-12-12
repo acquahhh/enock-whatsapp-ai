@@ -23,6 +23,7 @@ from contacts_routes import router as contacts_router
 from drafts_routes import router as drafts_router
 from escalations_routes import router as escalations_router
 from conversations_routes import router as conversations_router
+from learning_routes import router as learning_router
 
 app = FastAPI(title="Enock WhatsApp AI Assistant API")
 
@@ -53,6 +54,7 @@ app.include_router(contacts_router, dependencies=_admin_only)
 app.include_router(drafts_router, dependencies=_admin_only)
 app.include_router(escalations_router, dependencies=_admin_only)
 app.include_router(conversations_router, dependencies=_admin_only)
+app.include_router(learning_router, dependencies=_admin_only)
 
 
 # Public on purpose: the host calls it to check the server is up.

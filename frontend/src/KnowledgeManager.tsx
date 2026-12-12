@@ -7,6 +7,7 @@ import {
   KNOWLEDGE_CATEGORIES,
   type KnowledgeDocument,
 } from "./lib/api";
+import SuggestionsPanel from "./SuggestionsPanel";
 
 const emptyForm = { category: "faq", title: "", content: "" };
 
@@ -85,6 +86,8 @@ export default function KnowledgeManager() {
       <p className="mb-4 text-sm text-slate-500">
         Add, edit, or remove the approved information the assistant can use.
       </p>
+
+      <SuggestionsPanel onApproved={refresh} />
 
       {/* Form */}
       <div className="mb-6 space-y-3 rounded-lg bg-slate-900 p-4">

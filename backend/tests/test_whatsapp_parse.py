@@ -213,7 +213,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
             "get_recent_messages", "save_message", "write_audit_log",
             "process_message", "REPLY_WAIT_SECONDS", "REPLY_GAP_SECONDS", "time",
             "download_media", "transcribe_audio", "save_sticker", "list_stickers",
-            "media_id_for"]}
+            "media_id_for", "get_memory", "maybe_learn"]}
         self.original_post = httpx_stub.post
 
         h.REPLY_WAIT_SECONDS = 0
@@ -230,9 +230,13 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         h.save_sticker = lambda sticker, context: self.saved_stickers.append((sticker, context))
         h.list_stickers = lambda: [{"id": "st-1", "context": "LMAO", "times_seen": 3}]
         h.media_id_for = lambda sticker_id, phone_number_id: "MEDIA-" + sticker_id
+        self.memory, self.learned = "", []
+        h.get_memory = lambda contact_id: self.memory
+        h.maybe_learn = lambda contact_id: self.learned.append(contact_id) or "not yet"
 
-        def fake_brain(texts, history=None, stickers=None):
+        def fake_brain(texts, history=None, stickers=None, memory="", **_):
             self.model_calls.append((texts, history))
+            self.given_memory = memory
             self.offered_stickers = stickers
             reply = "nice, Kigali in December is a vibe"
             return {"action": "reply", "reply_text": reply,
@@ -272,6 +276,25 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
             {"profile": {"name": "youfoundme.e"}, "user_id": self.BSUID},
         )
 
+    def test_notes_about_this_person_reach_the_model_and_learning_runs(self):
+        self.use_settings({"reply_mode": "automatic"})
+        self.memory = "Ayomide lands in Kigali on 18 December."
+        result = whatsapp_handler.handle_incoming(self.payload("any tips?", "wamid.MEM"))
+        self.assertEqual(self.given_memory, "Ayomide lands in Kigali on 18 December.")
+        self.assertEqual(result["status"], "auto_replied")
+        self.assertEqual(self.learned, ["contact-1"])
+
+    def test_learning_problems_never_stop_a_reply(self):
+        def broken(contact_id):
+            raise RuntimeError("table missing")
+        whatsapp_handler.get_memory = broken
+        whatsapp_handler.maybe_learn = broken
+        self.use_settings({"reply_mode": "automatic"})
+        result = whatsapp_handler.handle_incoming(self.payload("hey", "wamid.BRK"))
+        self.assertEqual(result["status"], "auto_replied")
+        self.assertEqual(self.given_memory, "")
+        self.assertTrue(sent)
+
     def test_voice_note_is_transcribed_and_answered(self):
         self.use_settings({"reply_mode": "automatic"})
         result = whatsapp_handler.handle_incoming(self.media_payload(
@@ -300,7 +323,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
 
     def test_bot_sends_a_saved_sticker_when_the_model_picks_one(self):
         self.use_settings({"reply_mode": "automatic"})
-        whatsapp_handler.process_message = lambda texts, history=None, stickers=None: {
+        whatsapp_handler.process_message = lambda texts, history=None, stickers=None, **_: {
             "action": "reply", "reply_text": "LMAO", "replies": [{"reply_to": 1, "text": "LMAO"}],
             "sticker": stickers[0]["label"], "reason": "banter", "matched_knowledge": []}
         result = whatsapp_handler.handle_incoming(self.payload("he can't take banter", "wamid.B"))
@@ -399,7 +422,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.assertEqual(sent, [])
 
         # The middle text was overtaken too, so only the newest text's run answers.
-        h.process_message = lambda texts, history=None, stickers=None: (
+        h.process_message = lambda texts, history=None, stickers=None, **_: (
             self.model_calls.append((texts, history)) or {
                 "action": "reply", "reply_text": "Okay\nAt night?",
                 "replies": [{"reply_to": 2, "text": "Okay"},
@@ -438,7 +461,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
 
     def test_escalation_sends_acknowledgement(self):
         self.use_settings({"reply_mode": "automatic"})
-        whatsapp_handler.process_message = lambda text, history=None, stickers=None: {
+        whatsapp_handler.process_message = lambda text, history=None, stickers=None, **_: {
             "action": "escalate", "reason": "needs a human", "matched_knowledge": []}
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "escalated")

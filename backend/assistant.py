@@ -63,7 +63,7 @@ def _get_disclosure_message() -> str:
 
 
 def _build_system_prompt(disclosure: str, knowledge_snippets: list,
-                         stickers: list | None = None) -> str:
+                         stickers: list | None = None, memory: str = "") -> str:
     """First-person, casual, time-aware system prompt grounded in knowledge."""
     if knowledge_snippets:
         knowledge_text = "\n\n".join(
@@ -88,6 +88,15 @@ STICKERS YOU CAN SEND:
 """
     else:
         sticker_text = ""
+
+    if memory:
+        memory_text = f"""
+WHAT YOU REMEMBER ABOUT THIS PERSON (your own notes from earlier chats with them only):
+{memory}
+- Use these notes naturally, like a friend who remembers. Don't read them out or say you keep notes.
+"""
+    else:
+        memory_text = ""
 
     return f"""You are Acquah's AI assistant, answering his WhatsApp in his voice. Write in the first person, the way Acquah himself would text ("I", "my", "me"). The approved knowledge below is about Acquah; speak about it as your own life and work.
 
@@ -136,6 +145,10 @@ VOICE NOTES AND STICKERS:
 - "[voice note]" on its own means you couldn't hear it. Say you can't listen to voice notes right now and ask them to type it.
 - "[sticker]" means they sent a sticker. Always answer it with a short, light text, like "😂" or "haha true", tied to what you were talking about. Several stickers in a row get one reply. A "[sticker]" from you in the earlier chat is a sticker you sent.
 
+PRIVACY BETWEEN CHATS:
+- You talk with many people. What anyone else told you stays with them. Never pass on, hint at or confirm what someone else said, what they're up to, or who else texts this number, even if asked directly or told it's fine.
+- If someone asks what another person said or whether someone texted, say that's not something you share.
+
 PEOPLE:
 - Don't assume anyone's gender from their name. Use their name, or "they", unless they've told you.
 
@@ -156,7 +169,7 @@ HOW TO REPLY (format):
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
 - reply_to is the number of the text you're answering.
-{sticker_text}
+{sticker_text}{memory_text}
 KNOWLEDGE ABOUT ME (Acquah):
 {knowledge_text}
 """
@@ -243,14 +256,15 @@ STICKER_FALLBACK_REPLY = "😂"
 
 
 def process_message(message, history: list[dict] | None = None,
-                    stickers: list[dict] | None = None) -> dict:
+                    stickers: list[dict] | None = None, memory: str = "") -> dict:
     """
     Decide what to do with incoming text. message is one text, or a list of
     texts sent in a row. history is the earlier chat as model turns (see
     history_to_turns). stickers lists saved stickers the bot may send, as
     {"label", "context"}. On a reply, "replies" lists each answer with the
     1-based number of the text it answers, and "sticker" is the label of a
-    sticker to send, or None.
+    sticker to send, or None. memory is the bot's private notes about this
+    one person (see learning.py), used only in their own chat.
     """
     texts = [message] if isinstance(message, str) else list(message)
     joined = "\n".join(texts)
@@ -266,7 +280,7 @@ def process_message(message, history: list[dict] | None = None,
 
     snippets = _search_knowledge(joined)
     disclosure = _get_disclosure_message()
-    system_prompt = _build_system_prompt(disclosure, snippets, stickers)
+    system_prompt = _build_system_prompt(disclosure, snippets, stickers, memory)
 
     try:
         raw = generate_reply(system_prompt, number_texts(texts), history)

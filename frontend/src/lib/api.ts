@@ -334,3 +334,43 @@ export async function downloadConversationsCsv(contactId?: string): Promise<void
   link.click();
   URL.revokeObjectURL(url);
 }
+
+// ---- What the bot learns from chats ----
+
+export interface KnowledgeSuggestion {
+  id: string;
+  content: string;
+  created_at: string;
+}
+
+export async function listSuggestions(): Promise<KnowledgeSuggestion[]> {
+  const res = await apiFetch(`${API_BASE_URL}/api/learning/suggestions`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  return res.json();
+}
+
+export async function approveSuggestion(id: string, category: string, content: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE_URL}/api/learning/suggestions/${id}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ category, content }),
+  });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
+
+export async function rejectSuggestion(id: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE_URL}/api/learning/suggestions/${id}/reject`, { method: "POST" });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
+
+export async function getContactMemory(contactId: string): Promise<string> {
+  const res = await apiFetch(`${API_BASE_URL}/api/learning/memory/${contactId}`);
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+  const data: { summary: string } = await res.json();
+  return data.summary;
+}
+
+export async function forgetContactMemory(contactId: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE_URL}/api/learning/memory/${contactId}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`Backend returned ${res.status}`);
+}
