@@ -312,6 +312,29 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.assertEqual(self.rows[-1], {"direction": "outbound", "body": "[sticker]",
                                          "wa_message_id": None, "status": "sent"})
 
+    def test_sticker_in_gets_a_fitting_sticker_back_even_after_a_recent_one(self):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.list_stickers = lambda: [
+            {"id": "theirs", "sha256": "abc", "context": "", "times_seen": 9},
+            {"id": "sleepy", "sha256": "zzz", "context": "goodnight, going to bed", "times_seen": 5},
+            {"id": "laugh", "sha256": "lol", "context": "that banter was crazy", "times_seen": 2},
+        ]
+        self.rows.append({"direction": "inbound", "body": "the banter tonight", "status": "sent"})
+        self.rows.append({"direction": "outbound", "body": "[sticker]", "status": "sent"})
+        sticker = {"id": "STK1", "sha256": "abc", "mime_type": "image/webp"}
+        whatsapp_handler.handle_incoming(self.media_payload("sticker", sticker, "wamid.STK"))
+        self.assertEqual([o["label"] for o in self.offered_stickers], ["s1", "s2"])
+        self.assertEqual(sent[0][1]["type"], "text")
+        self.assertEqual(sent[1][1]["sticker"], {"id": "MEDIA-laugh"})
+
+    def test_message_is_saved_before_the_sticker_is_downloaded(self):
+        self.use_settings({"reply_mode": "automatic"})
+        seen = []
+        whatsapp_handler.save_sticker = lambda sticker, context: seen.append(len(self.rows))
+        whatsapp_handler.handle_incoming(self.media_payload(
+            "sticker", {"id": "STK2", "sha256": "def"}, "wamid.STK2"))
+        self.assertEqual(seen, [1])
+
     def test_no_sticker_offered_right_after_one_was_sent(self):
         self.use_settings({"reply_mode": "automatic"})
         self.rows.append({"direction": "outbound", "body": "[sticker]", "status": "sent"})
@@ -370,7 +393,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
             # While "Guy" waits, the next text comes in and is saved by its own run.
             self.save_message(body="I'm on a call with my mum", wa_message_id="wamid.2")
 
-        h.time = types.SimpleNamespace(sleep=sleep_while_another_text_arrives)
+        h.time = types.SimpleNamespace(sleep=sleep_while_another_text_arrives, monotonic=lambda: 0.0)
         first = h.handle_incoming(self.payload("Guy", "wamid.1"))
         self.assertEqual(first["status"], "batched")
         self.assertEqual(sent, [])
@@ -382,7 +405,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
                 "replies": [{"reply_to": 2, "text": "Okay"},
                             {"reply_to": 3, "text": "At night?"}],
                 "reason": "casual chat", "matched_knowledge": []})
-        h.time = types.SimpleNamespace(sleep=lambda seconds: None)
+        h.time = types.SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0)
         last = h.handle_incoming(self.payload("7 pm Sawa", "wamid.3"))
         self.assertEqual(last["status"], "auto_replied")
         self.assertEqual(self.model_calls[0][0], ["Guy", "I'm on a call with my mum", "7 pm Sawa"])
@@ -401,7 +424,7 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
                               "status": "sent"})
 
         whatsapp_handler.REPLY_WAIT_SECONDS = 8
-        whatsapp_handler.time = types.SimpleNamespace(sleep=sleep_while_bot_answers)
+        whatsapp_handler.time = types.SimpleNamespace(sleep=sleep_while_bot_answers, monotonic=lambda: 0.0)
         result = whatsapp_handler.handle_incoming(self.payload())
         self.assertEqual(result["status"], "batched")
         self.assertEqual(sent, [])
@@ -576,6 +599,17 @@ class StickerAlwaysGetsATextTests(unittest.TestCase):
     def test_empty_answer_to_a_text_still_escalates(self):
         self.assertEqual(self.answer('{"replies": []}', ["what's your rate?"])["action"],
                          "escalate")
+
+    def test_prompt_asks_for_a_sticker_back(self):
+        prompt = assistant._build_system_prompt("", [], [{"label": "s1", "context": "lol"}])
+        self.assertIn("always send one back", prompt)
+
+    def test_closest_sticker_matches_the_chat(self):
+        options = {"s1": {"context": "happy birthday"}, "s2": {"context": "see you at the match"}}
+        recent = [{"body": "are you watching the match"}, {"body": "[sticker]"}]
+        self.assertEqual(whatsapp_handler._closest_sticker(options, recent), "s2")
+        self.assertEqual(whatsapp_handler._closest_sticker(options, [{"body": "yo"}]), "s1")
+        self.assertIsNone(whatsapp_handler._closest_sticker({}, recent))
 
     def test_prompt_asks_for_a_text_reply_to_stickers(self):
         prompt = assistant._build_system_prompt("", [])

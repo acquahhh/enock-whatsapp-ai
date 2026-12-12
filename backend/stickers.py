@@ -54,7 +54,7 @@ def list_stickers(limit: int = 12) -> list[dict]:
     """The most-shared saved stickers, for the bot to pick from."""
     result = (
         supabase.table("stickers")
-        .select("id, context, times_seen")
+        .select("id, sha256, context, times_seen")
         .order("times_seen", desc=True)
         .limit(limit)
         .execute()
