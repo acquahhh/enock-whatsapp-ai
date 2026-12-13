@@ -543,6 +543,29 @@ class ParseRepliesTests(unittest.TestCase):
     def test_prompt_says_a_question_after_a_greeting_gets_answered(self):
         self.assertIn("How're you?", assistant._build_system_prompt("", []))
 
+    def test_greeting_and_question_each_get_a_tagged_reply(self):
+        replies = assistant.answer_greeting(
+            ["Hi", "Have you eaten?"], [{"reply_to": 2, "text": "not yet o, you don chop?"}])
+        self.assertEqual(replies, [{"reply_to": 1, "text": "hey 👋"},
+                                   {"reply_to": 2, "text": "not yet o, you don chop?"}])
+
+    def test_no_extra_greeting_when_the_reply_already_greets(self):
+        replies = [{"reply_to": 2, "text": "hey 👋 I'm good, you?"}]
+        self.assertEqual(assistant.answer_greeting(["Hi", "How are you"], replies), replies)
+
+    def test_two_hellos_get_one_greeting(self):
+        replies = [{"reply_to": 2, "text": "yo"}]
+        self.assertEqual(assistant.answer_greeting(["Hi", "hey"], replies), replies)
+
+    def test_good_morning_is_answered_in_kind(self):
+        replies = assistant.answer_greeting(["Good morning!", "you up?"], [{"reply_to": 2, "text": "yeah"}])
+        self.assertEqual(replies[0], {"reply_to": 1, "text": "good morning 👋"})
+
+    def test_prompt_asks_for_a_reply_to_the_greeting_and_the_question(self):
+        prompt = assistant._build_system_prompt("", [])
+        self.assertIn('{"reply_to": 1, "text": "hey 👋"}', prompt)
+        self.assertNotIn("send one reply that greets and answers", prompt)
+
     def test_broken_json_sends_nothing(self):
         self.assertEqual(assistant.parse_replies('{"replies": [{"reply_to": 1, "text": ', 1), [])
 
@@ -665,6 +688,12 @@ class StickerAlwaysGetsATextTests(unittest.TestCase):
     def answer(self, raw, texts, stickers=None):
         assistant.generate_reply = lambda system, message, history=None: raw
         return assistant.process_message(texts, [], stickers=stickers)
+
+    def test_hi_then_question_gets_two_tagged_replies(self):
+        result = self.answer('{"replies": [{"reply_to": 2, "text": "not yet o"}]}',
+                             ["Hi", "Have you eaten?"])
+        self.assertEqual(result["replies"], [{"reply_to": 1, "text": "hey 👋"},
+                                             {"reply_to": 2, "text": "not yet o"}])
 
     def test_stickers_with_no_reply_get_a_light_text_not_an_escalation(self):
         result = self.answer('{"replies": []}', ["[sticker]", "[sticker]", "[sticker]"])
