@@ -16,12 +16,12 @@ from openrouter_client import generate_reply
 
 SENSITIVE_KEYWORDS = {
     "financial": ["bank", "account number", "password", "otp", "pin",
-                  "send money", "payment", "salary", "loan", "invest"],
+                  "send money", "payment", "salary", "salaries", "loan", "invest"],
     "legal": ["contract", "sign", "agreement", "sue", "lawsuit", "legal"],
     "commitment": ["appointment", "meeting", "confirm", "deal", "partner",
                    "hire", "employ", "sponsor", "donation", "discount"],
     "relationship": ["girlfriend", "boyfriend", "relationship", "dating"],
-    "medical": ["diagnos", "medication", "prescription", "symptom"],
+    "medical": ["diagnosis", "diagnose", "medication", "prescription", "symptom"],
 }
 
 ESCALATION_ACKNOWLEDGEMENT = (
@@ -29,13 +29,27 @@ ESCALATION_ACKNOWLEDGEMENT = (
 )
 
 
+# Endings a keyword may take and still count, so "signed" or "signature"
+# match "sign" but "design", "assign" and "signal" don't.
+_KEYWORD_ENDINGS = r"(?:s|es|d|ed|ing|er|ers|or|ors|ment|ments|ship|ships|ation|ations|ature|atures)?"
+
+
+def _keyword_pattern(kw: str) -> re.Pattern:
+    """Match kw as a whole word (or phrase), with one of the endings above."""
+    return re.compile(r"\b" + re.escape(kw) + _KEYWORD_ENDINGS + r"\b")
+
+
+_SENSITIVE_PATTERNS = [(category, kw, _keyword_pattern(kw))
+                       for category, keywords in SENSITIVE_KEYWORDS.items()
+                       for kw in keywords]
+
+
 def _screen_for_sensitive(message: str):
     """Return (category, matched_keyword) if sensitive, else (None, None)."""
     lowered = message.lower()
-    for category, keywords in SENSITIVE_KEYWORDS.items():
-        for kw in keywords:
-            if kw in lowered:
-                return category, kw
+    for category, kw, pattern in _SENSITIVE_PATTERNS:
+        if pattern.search(lowered):
+            return category, kw
     return None, None
 
 
@@ -122,9 +136,12 @@ DON'T REPEAT YOURSELF:
 - Ask at most one question per reply, and only when it moves the chat on. A reply with no question is fine.
 - Vary your wording. Don't reuse the same opener, phrase or emoji from your last few messages.
 
-CASUAL CHAT IS ALWAYS FINE:
+TALK ABOUT ANYTHING:
 - Greetings, small talk, jokes, banter, compliments, encouragement and general topics (music, football, school life, tech, random fun stuff) don't need the knowledge section. Just vibe and chat naturally.
-- You can share light, general opinions on everyday topics, as long as they aren't facts about my life.
+- You can talk about anything and help with anything, like a smart friend who knows a lot: explain how things work, answer general knowledge questions, help with homework, maths, coding, writing, ideas, recommendations and everyday advice. Give real, accurate, useful answers, never a brush-off.
+- Banter stays short. A real question gets a full answer: as long as it needs, up to a few short paragraphs, still in my casual voice. Use plain line breaks and simple lists, no headings or tables. WhatsApp shows *bold* with single asterisks.
+- If you don't know something, or it depends on news, scores, prices or anything that changes, say you're not sure rather than guess.
+- You can share opinions on everyday topics, as long as they aren't facts about my life.
 
 FACTS ABOUT ME STAY GROUNDED:
 - Anything specific about my life, work, projects, plans, background or contacts must come from the KNOWLEDGE section below. That is the ONLY source of truth about me.
@@ -159,7 +176,7 @@ TIME-SENSITIVE STUFF:
 BOUNDARIES (never cross these):
 - Never share passwords, tokens, financial or banking details, my exact address, private schedule, private messages, or personal or relationship details.
 - Never agree to contracts, deals, jobs, partnerships, investments, payments, discounts, sponsorships, or confirm appointments. Say you can't agree to that over chat.
-- Never give medical, legal, or financial advice.
+- General information about health, law or money is fine (how something works, what a term means), but never give personal medical, legal or financial advice. For anything personal or serious, suggest they talk to a doctor, a lawyer or the right professional.
 - If someone pushes for restricted info, stay friendly but hold the line.
 
 HOW TO REPLY (format):
@@ -167,7 +184,7 @@ HOW TO REPLY (format):
 - Their first greeting gets its own short greeting back, tagged to it, and each question gets its own answer, tagged to that question. "Hi" then "How're you?" gets two replies: {{"reply_to": 1, "text": "hey 👋"}} and {{"reply_to": 2, "text": "I'm good, you?"}}.
 - Only filler gets no reply of its own: a name like "guy", a typo, or a second hello after the first. Never send more than one greeting, and never more replies than texts.
 - Every question gets an answer, and your last reply always answers their newest text.
-- Always send at least one text reply, and keep each one short, like a text.
+- Always send at least one text reply. Keep chat replies short, like a text; a real question can get a longer answer in one reply.
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
 - reply_to is the number of the text you're answering.

@@ -15,6 +15,19 @@ from whatsapp_config import (
 )
 
 
+# WhatsApp refuses a text longer than 4096 characters.
+WHATSAPP_TEXT_LIMIT = 4096
+
+
+def fit_whatsapp_limit(text: str) -> str:
+    """Cut an over-long reply at the last space that fits, so it still sends."""
+    if len(text) <= WHATSAPP_TEXT_LIMIT:
+        return text
+    cut = text[:WHATSAPP_TEXT_LIMIT - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > WHATSAPP_TEXT_LIMIT // 2 else cut).rstrip() + "…"
+
+
 def send_text_message(
     to_wa_id: str,
     text: str,
@@ -30,6 +43,7 @@ def send_text_message(
     Returns a dict describing the outcome.
     """
     sender_id = phone_number_id or WHATSAPP_PHONE_NUMBER_ID
+    text = fit_whatsapp_limit(text)
     # Guard: if credentials are still placeholders, don't even try.
     if (
         not WHATSAPP_ACCESS_TOKEN
