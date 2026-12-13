@@ -137,6 +137,37 @@ def _closest_sticker(options: dict[str, dict], recent: list[dict]) -> str | None
     return best if overlap(best) else next(iter(options))
 
 
+def owner_number() -> str:
+    """Acquah's personal WhatsApp number from OWNER_WHATSAPP_NUMBER, digits only."""
+    return re.sub(r"\D", "", os.getenv("OWNER_WHATSAPP_NUMBER", ""))
+
+
+def forward_to_owner(parsed: dict, texts: list[str], reason: str) -> dict | None:
+    """
+    Send Acquah a copy of an escalated chat on his personal number, so he
+    sees it without opening the dashboard. Does nothing when no number is
+    set, or when the message came from that number itself.
+    Meta only allows this free-text message within 24 hours of his number
+    last texting the bot; outside that window the send fails and is logged.
+    """
+    owner = owner_number()
+    if not owner or re.sub(r"\D", "", parsed["wa_id"]) == owner:
+        return None
+    sender = parsed.get("name") or "Someone"
+    shown = f"+{parsed['wa_id']}" if parsed["wa_id"].isdigit() else parsed["wa_id"]
+    said = "\n".join(texts)
+    text = (f"⚠️ Escalated chat from {sender} ({shown}):\n\n{said}\n\n"
+            f"Why: {reason}\nAnswer it in WhatsApp or on your dashboard.")
+    result = send_text_message(owner, text, parsed["phone_number_id"])
+    if result.get("sent"):
+        _log("forwarded", parsed["wa_id"], "escalation sent to your personal number")
+    else:
+        _log("forward failed", parsed["wa_id"],
+             "text the bot from your personal number to reopen the 24-hour window. "
+             + result.get("reason", "")[:200])
+    return result
+
+
 def _log(event: str, wa_id: str, detail: str = "") -> None:
     """Print one short line that shows up in `fly logs` (number masked)."""
     masked = f"...{wa_id[-4:]}" if wa_id else "unknown"
@@ -411,6 +442,7 @@ def _handle_incoming(payload: dict) -> dict:
         _log("escalated", parsed["wa_id"], decision["reason"])
         if not send_result.get("sent"):
             _log("send failed", parsed["wa_id"], send_result.get("reason", ""))
+        forward_to_owner(parsed, incoming_texts, decision["reason"])
         write_audit_log(
             action="escalated",
             decision_reason=decision["reason"],

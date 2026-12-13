@@ -519,6 +519,31 @@ class HandleIncomingEndToEndTests(unittest.TestCase):
         self.assertEqual(sent[0][1]["recipient"], self.BSUID)
         self.assertEqual(sent[0][1]["context"], {"message_id": "wamid.IN"})
         self.assertEqual(whatsapp_handler.supabase.inserted[0][0], "escalation_queue")
+        self.assertEqual(len(sent), 1)  # no owner number set, so nothing is forwarded
+
+    def escalate_with_owner(self, number):
+        self.use_settings({"reply_mode": "automatic"})
+        whatsapp_handler.process_message = lambda text, history=None, stickers=None, **_: {
+            "action": "escalate", "reason": "needs a human", "matched_knowledge": []}
+        os.environ["OWNER_WHATSAPP_NUMBER"] = number
+        try:
+            return whatsapp_handler.handle_incoming(self.payload("can you sign this contract"))
+        finally:
+            del os.environ["OWNER_WHATSAPP_NUMBER"]
+
+    def test_escalation_is_copied_to_the_owner_number(self):
+        self.escalate_with_owner("+250 780 000 000")
+        self.assertEqual(len(sent), 2)
+        copy = sent[1][1]
+        self.assertEqual(copy["to"], "250780000000")
+        self.assertIn("youfoundme.e", copy["text"]["body"])
+        self.assertIn("can you sign this contract", copy["text"]["body"])
+        self.assertIn("needs a human", copy["text"]["body"])
+        self.assertNotIn("context", copy)
+
+    def test_owner_texting_the_bot_is_not_forwarded_to_themselves(self):
+        self.escalate_with_owner(self.BSUID)
+        self.assertEqual(len(sent), 1)
 
 
 class ParseRepliesTests(unittest.TestCase):
