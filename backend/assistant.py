@@ -6,6 +6,7 @@ and grounded in approved knowledge.
 """
 
 import json
+import re
 from datetime import datetime, timezone
 
 from supabase_client import supabase
@@ -163,9 +164,9 @@ BOUNDARIES (never cross these):
 
 HOW TO REPLY (format):
 - Reply the way people reply to messages in WhatsApp: a short reply to each text that needs one, tagged to that text.
-- A text that needs no answer of its own (a name like "guy", a lone "yo", a typo, a second hello) gets no reply of its own. Skip it, or cover it in another reply.
-- Never send more than one greeting. Usually one or two replies is right; never more replies than texts.
-- Every question gets an answer, and your last reply always answers their newest text. When a greeting comes with a question, like "Hi" then "How're you?", send one reply that greets and answers, tagged to the question: "hey 👋 I'm good, you?"
+- Their first greeting gets its own short greeting back, tagged to it, and each question gets its own answer, tagged to that question. "Hi" then "How're you?" gets two replies: {{"reply_to": 1, "text": "hey 👋"}} and {{"reply_to": 2, "text": "I'm good, you?"}}.
+- Only filler gets no reply of its own: a name like "guy", a typo, or a second hello after the first. Never send more than one greeting, and never more replies than texts.
+- Every question gets an answer, and your last reply always answers their newest text.
 - Always send at least one text reply, and keep each one short, like a text.
 - Answer with JSON only, nothing before or after it, in exactly this shape:
 {{"replies": [{{"reply_to": 3, "text": "at night?"}}, {{"reply_to": 2, "text": "okay, chat later"}}]}}
@@ -259,6 +260,26 @@ def parse_replies(raw: str, count: int) -> list[dict]:
 
 STICKER_FALLBACK_REPLY = "😂"
 
+GREETING = re.compile(
+    r"^\s*(hi+|hey+|hello+|hiya|yo+|sup|wassup|what'?s up|good (morning|afternoon|evening))"
+    r"[\s!.,👋]*$", re.IGNORECASE)
+
+
+def answer_greeting(texts: list[str], replies: list[dict]) -> list[dict]:
+    """
+    When a burst opens with a greeting and more texts follow, make sure the
+    greeting gets its own reply tagged to it, as people expect on WhatsApp.
+    The model is asked to do this; this covers it when it doesn't.
+    """
+    first = next((i for i, t in enumerate(texts, 1) if GREETING.match(t)), None)
+    if (first is None or not replies or GREETING.match(texts[-1])
+            or any(r["reply_to"] == first for r in replies)
+            or any(GREETING.match(r["text"].split()[0] if r["text"].split() else "") for r in replies)):
+        return replies
+    words = GREETING.match(texts[first - 1]).group(1).lower()
+    hello = words if words.startswith("good") else "hey"
+    return sorted(replies + [{"reply_to": first, "text": f"{hello} 👋"}], key=lambda r: r["reply_to"])
+
 
 def process_message(message, history: list[dict] | None = None,
                     stickers: list[dict] | None = None, memory: str = "") -> dict:
@@ -297,7 +318,7 @@ def process_message(message, history: list[dict] | None = None,
             "matched_knowledge": [s["title"] for s in snippets],
         }
 
-    replies = parse_replies(raw, len(texts))
+    replies = answer_greeting(texts, parse_replies(raw, len(texts)))  # no-op when empty
     sticker = parse_sticker_choice(raw, [st["label"] for st in stickers or []])
     if not replies and (sticker or all(t == "[sticker]" for t in texts)):
         # A sticker always gets a text back, so a sticker that fails to
