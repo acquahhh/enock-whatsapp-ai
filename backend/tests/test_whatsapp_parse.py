@@ -736,3 +736,42 @@ class MediaErrorTests(unittest.TestCase):
             media._check(Bad(), "media upload")
         self.assertIn("media upload failed (400)", str(caught.exception))
         self.assertIn("Param file must be a file", str(caught.exception))
+
+
+class SensitiveCheckTests(unittest.TestCase):
+    """Sensitive words count only as whole words, so ordinary chat isn't escalated."""
+
+    def test_words_that_only_contain_a_keyword_are_not_flagged(self):
+        for text in ["What is one weakness in your design that your developer should improve?",
+                     "I'll assign it to you", "there's an issue with the app", "went shopping",
+                     "that's the ideal plan", "what's your opinion?", "let's investigate this"]:
+            self.assertEqual(assistant._screen_for_sensitive(text), (None, None), text)
+
+    def test_real_sensitive_words_are_still_flagged(self):
+        cases = {"can you sign this for me": ("legal", "sign"),
+                 "I need your signature": ("legal", "sign"),
+                 "send me the OTP": ("financial", "otp"),
+                 "what's your pin": ("financial", "pin"),
+                 "we'll sue you": ("legal", "sue"),
+                 "bank details please": ("financial", "bank"),
+                 "can you confirm?": ("commitment", "confirm"),
+                 "she was diagnosed last week": ("medical", "diagnose")}
+        for text, expected in cases.items():
+            self.assertEqual(assistant._screen_for_sensitive(text), expected, text)
+
+
+class OpenConversationTests(unittest.TestCase):
+    """The bot can help with any topic, with long answers kept within WhatsApp's limit."""
+
+    def test_prompt_lets_it_help_with_any_topic(self):
+        prompt = assistant._build_system_prompt("", [])
+        self.assertIn("TALK ABOUT ANYTHING", prompt)
+        self.assertIn("never give personal medical, legal or financial advice", prompt)
+
+    def test_short_text_is_sent_as_it_is(self):
+        self.assertEqual(whatsapp_sender.fit_whatsapp_limit("hey"), "hey")
+
+    def test_long_text_is_cut_to_whatsapps_limit(self):
+        text = whatsapp_sender.fit_whatsapp_limit("word " * 2000)
+        self.assertLessEqual(len(text), whatsapp_sender.WHATSAPP_TEXT_LIMIT)
+        self.assertTrue(text.endswith("word…"))
